@@ -8,6 +8,12 @@ defmodule Mix.Tasks.SpaceEnv.Release do
       mix space_env.release
       mix space_env.release --against path/to/unpacked/release   # no hex.pm
       mix space_env.release --output next                         # for scripts
+      mix space_env.release --mirror path/to/latest/tag           # GitHub too
+
+  The previous release is the latest on hex.pm (or `--against`), or the latest tag on the
+  GitHub mirror (`--mirror`, unpacked) when that is higher: the mirror is tagged before
+  hex.pm gets the package, and hex.pm may hold a publish for approval (staged) for days, so
+  hex.pm alone would hand out a version the mirror already has with other content.
 
   With `--output FILE` it writes the version on the first line of FILE and the reason on
   the second (an empty first line: nothing to release), as `scripts/release.sh` reads it:
@@ -17,14 +23,18 @@ defmodule Mix.Tasks.SpaceEnv.Release do
   The bump (`SpaceEnv.Release.bump/2`): an incompatible API change is a major version
   (minor while below 1.0), any other change of the API's shape a minor one (patch below
   1.0), and a change to the descriptions or the library's code a patch. The version is
-  checked to be a plain `X.Y.Z` above the previous release's before it is given out.
+  checked to be a plain `X.Y.Z` above the previous release's, and not on hex.pm yet (unless
+  `--against`: no hex.pm at all), before it is given out.
   """
 
   use Mix.Task
 
   @impl true
   def run(args) do
-    {opts, _} = OptionParser.parse!(args, strict: [against: :string, output: :string])
+    {opts, _} =
+      OptionParser.parse!(args,
+        strict: [against: :string, mirror: :string, output: :string]
+      )
 
     previous =
       case opts[:against] do
@@ -35,10 +45,12 @@ defmodule Mix.Tasks.SpaceEnv.Release do
     if previous && !previous.version,
       do: Mix.raise("The previous release has no version (no VERSION in #{opts[:against]}).")
 
+    previous = latest(previous, opts[:mirror] && SpaceEnv.Release.read_dir(opts[:mirror]))
+
     {version, reason} =
       case SpaceEnv.Release.next(previous, SpaceEnv.Release.read_dir(".")) do
         nil -> {"", "Nothing changed since #{previous.version}."}
-        {version, reason} -> {check!(version, previous), reason}
+        {version, reason} -> {check!(version, previous, !opts[:against]), reason}
       end
 
     IO.puts(:stderr, reason)
@@ -49,12 +61,27 @@ defmodule Mix.Tasks.SpaceEnv.Release do
     end
   end
 
-  defp check!(version, previous) do
+  # The higher of hex.pm's and the mirror's latest release; the mirror's on a tie, as it is
+  # what was tagged.
+  defp latest(hex, nil), do: hex
+
+  defp latest(_hex, %{version: nil}),
+    do: Mix.raise("The mirror's latest release has no version (no VERSION).")
+
+  defp latest(nil, mirror), do: mirror
+
+  defp latest(hex, mirror),
+    do: if(Version.compare(hex.version, mirror.version) == :gt, do: hex, else: mirror)
+
+  defp check!(version, previous, hex?) do
     unless version =~ ~r/\A(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)\z/,
       do: Mix.raise("Not a release version: #{inspect(version)}.")
 
     if previous && Version.compare(version, previous.version) != :gt,
       do: Mix.raise("#{version} is not above the latest release, #{previous.version}.")
+
+    if hex? and SpaceEnv.Release.on_hex?("space_env", version),
+      do: Mix.raise("#{version} is already on hex.pm.")
 
     version
   end

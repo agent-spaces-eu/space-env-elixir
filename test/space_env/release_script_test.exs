@@ -13,15 +13,25 @@ defmodule SpaceEnv.ReleaseScriptTest do
   echo "Generated space_env app"
   case "$1" in
     space_env.release)
+      mirror=none
+      for ((i = 2; i <= $#; i++)); do
+        if [[ "${!i}" == --mirror ]]; then j=$((i + 1)); mirror=$(cat "${!j}/VERSION"); fi
+      done
+      echo "space_env.release mirror=$mirror" >> "$STUB_LOG"
       echo "$STUB_REASON" >&2
       [[ -z "${STUB_VERSION:-}" ]] || echo "$STUB_VERSION"
-      if [[ "${2:-}" == --output ]]; then
-        printf '%s\\n%s\\n' "${STUB_VERSION:-}" "$STUB_REASON" > "$3"
-      fi ;;
+      for ((i = 2; i <= $#; i++)); do
+        if [[ "${!i}" == --output ]]; then
+          j=$((i + 1)); printf '%s\\n%s\\n' "${STUB_VERSION:-}" "$STUB_REASON" > "${!j}"
+        fi
+      done ;;
     hex.publish)
       tags=$(git ls-remote --tags "$GITHUB_MIRROR_URL" | grep -vc '\\^{}' || true)
       echo "hex.publish ${*:2} version=$(cat VERSION) tags=$tags" >> "$STUB_LOG"
-      if [[ "$2" != --dry-run && -n "${STUB_PUBLISH_FAIL:-}" ]]; then exit 1; fi ;;
+      if [[ "$2" != --dry-run && -n "${STUB_PUBLISH_FAIL:-}" ]]; then exit 1; fi
+      if [[ "$2" != --dry-run && -n "${STUB_STAGED:-}" ]]; then
+        echo "Documentation staged for approval at https://hex.pm/dashboard/staged-releases/hexpm/space_env/$(cat VERSION) (expires at 2026-12-31T16:45:52Z)"
+      fi ;;
     *) echo "unexpected: mix $*" >&2; exit 2 ;;
   esac
   """
@@ -51,7 +61,8 @@ defmodule SpaceEnv.ReleaseScriptTest do
       {"GITHUB_MIRROR_URL", mirror},
       {"STUB_LOG", Path.join(tmp, "mix.log")},
       {"STUB_REASON", "The library changed."},
-      {"STUB_PUBLISH_FAIL", nil}
+      {"STUB_PUBLISH_FAIL", nil},
+      {"STUB_STAGED", nil}
     ]
 
     %{pkg: pkg, mirror: mirror, env: env, log: Path.join(tmp, "mix.log")}
@@ -72,12 +83,14 @@ defmodule SpaceEnv.ReleaseScriptTest do
     out
   end
 
-  defp publishes(ctx) do
+  defp log(ctx) do
     case File.read(ctx.log) do
       {:ok, log} -> String.split(log, "\n", trim: true)
       {:error, :enoent} -> []
     end
   end
+
+  defp publishes(ctx), do: Enum.filter(log(ctx), &String.starts_with?(&1, "hex.publish"))
 
   test "the version is read past mix's own output, checked, then tagged and published", ctx do
     assert {_, 0} = release(ctx, "0.3.2")
@@ -127,5 +140,27 @@ defmodule SpaceEnv.ReleaseScriptTest do
     assert {out, 0} = release(ctx, "0.3.2")
     assert out =~ "v0.3.2 is already on GitHub."
     assert List.last(publishes(ctx)) == "hex.publish --yes version=0.3.2 tags=1"
+  end
+
+  test "the version is picked against the mirror's latest tag too", ctx do
+    assert {_, 0} = release(ctx, "0.1.0")
+    assert "space_env.release mirror=none" in log(ctx)
+
+    # Tags that are not a release do not count, the highest release does.
+    git(ctx, ["tag", "v0.0.9", "v0.1.0"])
+    git(ctx, ["tag", "vnext", "v0.1.0"])
+    File.write!(Path.join(ctx.pkg, "README.md"), "Changed.\n", [:append])
+    assert {_, 0} = release(ctx, "0.1.1")
+    assert "space_env.release mirror=0.1.0" in log(ctx)
+
+    File.write!(Path.join(ctx.pkg, "README.md"), "Again.\n", [:append])
+    assert {_, 0} = release(ctx, "0.1.2")
+    assert "space_env.release mirror=0.1.1" in log(ctx)
+  end
+
+  test "a publish hex.pm stages for approval says so", ctx do
+    assert {out, 0} = release(ctx, "0.1.1", [{"STUB_STAGED", "1"}])
+    assert out =~ "space_env 0.1.1 is staged on hex.pm"
+    assert out =~ "https://hex.pm/dashboard/staged-releases/hexpm/space_env/0.1.1"
   end
 end

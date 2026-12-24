@@ -159,11 +159,13 @@ mix test             # every operation against the mock, answers checked against
 `scripts/release.sh`: it picks the version, pushes this directory to the GitHub mirror with
 the tag `vX.Y.Z`, and publishes the package and its docs to hex.pm. It needs the CI/CD
 variables `HEX_API_KEY` and `GITHUB_MIRROR_TOKEN` (protected, masked, environment
-`sdk-release`) and does nothing without them. Before it tags anything it checks the
-version is a plain `X.Y.Z` above the latest release and builds the package
-(`mix hex.publish --dry-run`); a tag already on the mirror is reused only when it holds the
-same files, so a release that failed to publish is retried and never published from other
-content.
+`sdk-release`) and does nothing without them. The version counts from the latest release on
+hex.pm or the mirror's latest tag, whichever is higher: hex.pm may hold a publish for
+approval on its dashboard (staged), and the job then says so; the tag stands for it until
+it is approved. Before it tags anything it checks the version is a plain `X.Y.Z` above the
+latest release and not on hex.pm yet, and builds the package (`mix hex.publish --dry-run`);
+a tag already on the mirror is reused only when it holds the same files, so a release that
+failed to publish is retried and never published from other content.
 
 ## License
 

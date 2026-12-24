@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-# release.sh — releases space_env when it changed since its latest release on hex.pm: picks
-# the version (mix space_env.release), pushes the library to its GitHub mirror with a tag,
-# and publishes it to hex.pm with its docs. Run by CI on main (sdk-elixir:release), from
+# release.sh — releases space_env when it changed since its latest release, on hex.pm or the
+# GitHub mirror's latest tag, whichever is higher: picks the version (mix space_env.release,
+# which also checks hex.pm does not have it yet), pushes the library to its GitHub mirror
+# with a tag, and publishes it to hex.pm with its docs. hex.pm may stage the publish for
+# approval (on its dashboard) instead: the tag counts as the release from then on, so the
+# next change gets the version after it. Run by CI on main (sdk-elixir:release), from
 # sdk/elixir. Does nothing until the mirror and hex.pm are set up:
 #
 #   HEX_API_KEY          a hex.pm key allowed to publish space_env
@@ -10,9 +13,9 @@
 #   GITHUB_MIRROR_URL    the mirror's git URL instead (the tests: a local repository)
 #
 # Idempotent: a version already tagged on GitHub with this content is not pushed again, and
-# once hex.pm has it, there is nothing to release. A version that is not a plain X.Y.Z, a
-# package that does not build, or a tag already on GitHub with other content stops it before
-# anything is pushed or published.
+# once hex.pm or the mirror has it, there is nothing to release. A version that is not a
+# plain X.Y.Z, a version hex.pm already has, a package that does not build, or a tag already
+# on GitHub with other content stops it before anything is pushed or published.
 set -euo pipefail
 
 mirror=${GITHUB_MIRROR:-agent-spaces-eu/space-env-elixir}
@@ -25,9 +28,21 @@ fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
+# The mirror first: its latest release tag counts as much as hex.pm's latest release.
+url=${GITHUB_MIRROR_URL:-"https://x-access-token:${GITHUB_MIRROR_TOKEN}@github.com/${mirror}.git"}
+git clone --quiet "$url" "$work/mirror"
+released=$(git -C "$work/mirror" tag -l 'v*' --sort=-v:refname |
+  { grep -E '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' || true; } | sed -n 1p)
+against=()
+if [[ -n "$released" ]]; then
+  mkdir "$work/released"
+  git -C "$work/mirror" archive "$released" | tar -C "$work/released" -xf -
+  against=(--mirror "$work/released")
+fi
+
 # The version from the file the task writes, not its stdout: mix prints its own output
 # (compiling, fetching) there too.
-mix space_env.release --output "$work/next"
+mix space_env.release "${against[@]}" --output "$work/next"
 version=$(sed -n 1p "$work/next")
 reason=$(sed -n 2p "$work/next")
 if [[ -z "$version" ]]; then
@@ -45,8 +60,6 @@ echo "$version" > VERSION
 mix hex.publish --dry-run --yes
 
 # The mirror: this directory as it is published (no build output), committed and tagged.
-url=${GITHUB_MIRROR_URL:-"https://x-access-token:${GITHUB_MIRROR_TOKEN}@github.com/${mirror}.git"}
-git clone --quiet "$url" "$work/mirror"
 find "$work/mirror" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
 tar --exclude=./_build --exclude=./deps --exclude=./doc --exclude=./tmp --exclude=./cover --exclude='./space_env-*.tar' -cf - . |
   tar -C "$work/mirror" -xf -
@@ -67,4 +80,7 @@ else
   git -C "$work/mirror" push --quiet origin HEAD:main "v$version"
 fi
 
-mix hex.publish --yes
+mix hex.publish --yes | tee "$work/publish"
+if staged=$(grep -o 'https://hex.pm/dashboard/staged-releases/[^ ]*' "$work/publish"); then
+  echo "space_env $version is staged on hex.pm: it goes out once approved at $staged"
+fi

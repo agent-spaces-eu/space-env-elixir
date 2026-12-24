@@ -337,8 +337,23 @@ defmodule SpaceEnv.Release do
     end
   end
 
-  defp get(url) do
-    case Req.get(url, decode_body: false, retry: :transient) do
+  @doc """
+  Whether hex.pm has `version` of `package`. A publish it holds for approval (staged) it
+  does not show: the mirror's tag stands for that one.
+  """
+  @spec on_hex?(String.t(), String.t(), keyword()) :: boolean()
+  def on_hex?(package, version, req_options \\ []) do
+    {:ok, _} = Application.ensure_all_started(:req)
+
+    case get("https://hex.pm/api/packages/#{package}/releases/#{version}", req_options) do
+      {:ok, 200, _} -> true
+      {:ok, 404, _} -> false
+      other -> Mix.raise("hex.pm: #{inspect(other)}")
+    end
+  end
+
+  defp get(url, req_options \\ []) do
+    case Req.get(url, [decode_body: false, retry: :transient] ++ req_options) do
       {:ok, %Req.Response{status: status, body: body}} -> {:ok, status, body}
       {:error, reason} -> {:error, reason}
     end
