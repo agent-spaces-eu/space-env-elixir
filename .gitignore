@@ -1,0 +1,7 @@
+/_build/
+/deps/
+/doc/
+/cover/
+*.ez
+space_env-*.tar
+/tmp/
