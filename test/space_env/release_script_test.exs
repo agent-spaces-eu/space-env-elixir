@@ -30,6 +30,7 @@ defmodule SpaceEnv.ReleaseScriptTest do
       echo "hex.publish ${*:2} version=$(cat VERSION) tags=$tags" >> "$STUB_LOG"
       if [[ "$2" != --dry-run && -n "${STUB_PUBLISH_FAIL:-}" ]]; then exit 1; fi
       if [[ "$2" != --dry-run && -n "${STUB_STAGED:-}" ]]; then
+        echo "Package staged for approval at https://hex.pm/dashboard/staged-releases/hexpm/space_env/$(cat VERSION) (expires at 2026-12-31T16:45:52Z)"
         echo "Documentation staged for approval at https://hex.pm/dashboard/staged-releases/hexpm/space_env/$(cat VERSION) (expires at 2026-12-31T16:45:52Z)"
       fi ;;
     *) echo "unexpected: mix $*" >&2; exit 2 ;;
@@ -160,7 +161,11 @@ defmodule SpaceEnv.ReleaseScriptTest do
 
   test "a publish hex.pm stages for approval says so", ctx do
     assert {out, 0} = release(ctx, "0.1.1", [{"STUB_STAGED", "1"}])
-    assert out =~ "space_env 0.1.1 is staged on hex.pm"
-    assert out =~ "https://hex.pm/dashboard/staged-releases/hexpm/space_env/0.1.1"
+    # hex.pm stages the package and its docs, each with the link: the job gives it once.
+    assert out =~
+             "space_env 0.1.1 is staged on hex.pm: it goes out once approved at " <>
+               "https://hex.pm/dashboard/staged-releases/hexpm/space_env/0.1.1\n"
+
+    refute out =~ ~r/^https:/m
   end
 end

@@ -81,6 +81,6 @@ else
 fi
 
 mix hex.publish --yes | tee "$work/publish"
-if staged=$(grep -o 'https://hex.pm/dashboard/staged-releases/[^ ]*' "$work/publish"); then
+if staged=$(grep -o 'https://hex.pm/dashboard/staged-releases/[^ ]*' "$work/publish" | sed -n 1p); [[ -n "$staged" ]]; then
   echo "space_env $version is staged on hex.pm: it goes out once approved at $staged"
 fi
