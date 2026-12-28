@@ -12,7 +12,10 @@ defmodule SpaceEnv.Mock.Handlers do
     * Machines: machines this one created, its forks and checkpoints, and theirs.
     * Meta: `getOwnMeta`, `getMeta`, `setMeta`, `unsetMeta`, `queryMachines`.
     * Agents: `listAgents`, `createAgent`, `updateAgent`, `deleteAgent`.
-    * Buckets: buckets and their files' metadata (`putBucketFiles` stores at once).
+    * Buckets: buckets and their files (`putBucketFiles` records a file's metadata at
+      once). An upload through the proxy (`uploadThroughProxy` to a `putBucketFiles`
+      `upload_url`) keeps its bytes, checked against the announced size and SHA-256; a
+      download (`downloadThroughProxy` from a `getBucketFiles` `download_url`) serves them.
     * Credentials: `listCredentials`, `getCredential`, `captureCredential`,
       `requestCredential`, `waitCredentialRequest`, `cancelCredentialRequest`.
     * WebPortal: invites, sign-up links and accounts.
@@ -25,6 +28,8 @@ defmodule SpaceEnv.Mock.Handlers do
   """
 
   alias SpaceEnv.Spec
+
+  @upload_proxy "http://169.254.42.1"
 
   @doc false
   def initial_state(opts) do
@@ -54,6 +59,10 @@ defmodule SpaceEnv.Mock.Handlers do
       agents: %{},
       buckets: %{},
       objects: %{},
+      # Per bucket, the bytes uploaded, by SHA-256: %{bucket => %{sha256 => bytes}}.
+      blobs: %{},
+      # The upload proxy's bucket tokens: %{token => {:put | :get, lease}}.
+      bucket_leases: %{},
       served_bucket: nil,
       secrets: opts |> Keyword.get(:secrets, %{}) |> Map.new(&secret/1),
       credential_requests: %{},
@@ -684,15 +693,20 @@ defmodule SpaceEnv.Mock.Handlers do
     with_bucket(req, s, fn %{"name" => name} ->
       ok(
         %{"deleted" => name},
-        %{s | buckets: Map.delete(s.buckets, name), objects: Map.delete(s.objects, name)}
+        %{
+          s
+          | buckets: Map.delete(s.buckets, name),
+            objects: Map.delete(s.objects, name),
+            blobs: Map.delete(s.blobs, name)
+        }
       )
     end)
   end
 
   defp do_handle("putBucketFiles", %{body: %{"files" => files}} = req, s) do
     with_bucket(req, s, fn %{"name" => name} ->
-      {answers, objects} =
-        Enum.map_reduce(files, s.objects[name], fn f, objects ->
+      {answers, {objects, leases}} =
+        Enum.map_reduce(files, {s.objects[name], s.bucket_leases}, fn f, {objects, leases} ->
           type = f["content_type"] || content_type(f["path"])
 
           object = %{
@@ -703,22 +717,27 @@ defmodule SpaceEnv.Mock.Handlers do
             "updated_at" => now()
           }
 
-          stored? = get_in(objects, [f["path"], "sha256"]) == f["sha256"]
+          # Stored once the bucket has these bytes, under any path (by content).
+          if Map.has_key?(s.blobs[name] || %{}, f["sha256"]) do
+            answer = %{"path" => f["path"], "status" => "stored", "content_type" => type}
+            {answer, {Map.put(objects, f["path"], object), leases}}
+          else
+            token = "mock-#{uuid()}"
+            lease = Map.put(Map.take(object, ~w(path sha256 size content_type)), "bucket", name)
 
-          answer =
-            if stored?,
-              do: %{"path" => f["path"], "status" => "stored", "content_type" => type},
-              else: %{
-                "path" => f["path"],
-                "status" => "upload",
-                "content_type" => type,
-                "upload_url" => "http://169.254.42.1/b/mock-#{uuid()}"
-              }
+            answer = %{
+              "path" => f["path"],
+              "status" => "upload",
+              "content_type" => type,
+              "upload_url" => "#{@upload_proxy}/b/#{token}"
+            }
 
-          {answer, Map.put(objects, f["path"], object)}
+            {answer, {Map.put(objects, f["path"], object), Map.put(leases, token, {:put, lease})}}
+          end
         end)
 
-      ok(%{"files" => answers}, bucket_objects(s, name, objects))
+      s = %{bucket_objects(s, name, objects) | bucket_leases: leases}
+      ok(%{"files" => answers}, s)
     end)
   end
 
@@ -749,10 +768,16 @@ defmodule SpaceEnv.Mock.Handlers do
           not_found("no file #{path} in #{name}", s)
 
         %{"objects" => list} = page ->
-          list =
-            Enum.map(list, &Map.put(&1, "download_url", "http://169.254.42.1/b/mock-#{uuid()}"))
+          {list, leases} =
+            Enum.map_reduce(list, s.bucket_leases, fn object, leases ->
+              token = "mock-#{uuid()}"
+              lease = Map.put(Map.take(object, ~w(sha256 size content_type)), "bucket", name)
 
-          ok(%{page | "objects" => list}, s)
+              {Map.put(object, "download_url", "#{@upload_proxy}/b/#{token}"),
+               Map.put(leases, token, {:get, lease})}
+            end)
+
+          ok(%{page | "objects" => list}, %{s | bucket_leases: leases})
       end
     end)
   end
@@ -794,6 +819,75 @@ defmodule SpaceEnv.Mock.Handlers do
     if is_nil(name) or Map.has_key?(s.buckets, name),
       do: ok(Map.merge(tpl("serveBucket"), %{"bucket" => name}), %{s | served_bucket: name}),
       else: not_found("no bucket #{name}", s)
+  end
+
+  # A bucket file's bytes through the upload proxy, answered as the platform's bucket
+  # intake answers them. Other upload proxy URLs (artifacts, signed requests) answer the
+  # spec's example.
+  defp do_handle("uploadThroughProxy", %{body: bytes} = req, s) when is_binary(bytes) do
+    case bucket_lease(req, s) do
+      :other ->
+        {:reply, 200, tpl("uploadThroughProxy"), s}
+
+      {:put, %{"bucket" => name} = lease} ->
+        digest = sha256(bytes)
+
+        cond do
+          not Map.has_key?(s.buckets, name) ->
+            not_found("the bucket is gone", s)
+
+          byte_size(bytes) != lease["size"] ->
+            error(
+              400,
+              "bad_request",
+              "the lease is for #{lease["size"]} bytes, not #{byte_size(bytes)}",
+              s
+            )
+
+          digest != lease["sha256"] ->
+            error(
+              400,
+              "digest_mismatch",
+              "the content's SHA-256 is #{digest}, not #{lease["sha256"]} as announced",
+              s
+            )
+
+          true ->
+            object = Map.put(Map.delete(lease, "bucket"), "updated_at", now())
+            blobs = Map.update(s.blobs, name, %{digest => bytes}, &Map.put(&1, digest, bytes))
+
+            s =
+              bucket_objects(
+                %{s | blobs: blobs},
+                name,
+                Map.put(s.objects[name], object["path"], object)
+              )
+
+            {:reply, 201, %{"object" => object}, s}
+        end
+
+      _ ->
+        error(401, "invalid_lease", "lease: not a bucket upload lease of this machine", s)
+    end
+  end
+
+  defp do_handle("downloadThroughProxy", req, s) do
+    case bucket_lease(req, s) do
+      :other ->
+        {:reply, 200, tpl("downloadThroughProxy"), s}
+
+      {:get, %{"bucket" => name, "sha256" => sha, "size" => size} = lease} ->
+        case get_in(s.blobs, [name, sha]) do
+          bytes when byte_size(bytes) == size ->
+            {:reply, 200, {:file, lease["content_type"], bytes}, s}
+
+          _ ->
+            not_found("the file is gone", s)
+        end
+
+      _ ->
+        error(401, "invalid_lease", "lease: not a bucket read lease of this machine", s)
+    end
   end
 
   # --- Credentials ----------------------------------------------------------------------
@@ -1200,6 +1294,17 @@ defmodule SpaceEnv.Mock.Handlers do
     s.credential_requests[id] ||
       Enum.find(Map.values(s.credential_requests), &(&1["name"] == id and &1["status"] == "open"))
   end
+
+  # The bucket lease an `X-Upload-Url` names: {:put | :get, lease}, nil for an unknown
+  # token, :other for a URL that is not a bucket file's.
+  defp bucket_lease(%{headers: headers}, s) do
+    case headers["x-upload-url"] do
+      @upload_proxy <> "/b/" <> token -> s.bucket_leases[token]
+      _ -> :other
+    end
+  end
+
+  defp sha256(bytes), do: :sha256 |> :crypto.hash(bytes) |> Base.encode16(case: :lower)
 
   defp bucket_objects(s, name, objects) do
     bucket = %{

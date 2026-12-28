@@ -119,6 +119,11 @@ defmodule SpaceEnv.Mock.Plug do
     conn |> put_resp_content_type("text/plain") |> send_resp(200, answer)
   end
 
+  # A file's bytes, with the type it was stored with (a bucket download).
+  defp respond(conn, %{response_type: :raw}, 200, {:file, content_type, bytes}) do
+    conn |> put_resp_header("content-type", content_type) |> send_resp(200, bytes)
+  end
+
   defp respond(conn, %{response_type: :raw}, 200, answer) when is_binary(answer) do
     conn |> put_resp_content_type("application/octet-stream") |> send_resp(200, answer)
   end

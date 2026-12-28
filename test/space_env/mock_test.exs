@@ -7,6 +7,7 @@ defmodule SpaceEnv.MockTest do
     Agents,
     Buckets,
     Credentials,
+    Files,
     Identity,
     Machines,
     Messages,
@@ -204,10 +205,16 @@ defmodule SpaceEnv.MockTest do
       Buckets.create_bucket(c, %{name: "site", visibility: "public"})
     )
 
-    file = %{path: "index.html", sha256: String.duplicate("a", 64), size: 10}
+    file = announce("index.html", "0123456789")
 
+    assert %{"files" => [%{"status" => "upload", "upload_url" => url}]} =
+             Buckets.put_bucket_files!(c, "site", %{files: [file]})
+
+    # Announced again before its bytes arrived: still to upload, as on the platform.
     assert %{"files" => [%{"status" => "upload"}]} =
              Buckets.put_bucket_files!(c, "site", %{files: [file]})
+
+    put!(c, url, "0123456789")
 
     assert %{"files" => [%{"status" => "stored"}]} =
              Buckets.put_bucket_files!(c, "site", %{files: [file]})
@@ -223,6 +230,93 @@ defmodule SpaceEnv.MockTest do
     assert %{"objects" => [%{"download_url" => _}]} = got
     assert %{"removed" => 1} = Buckets.remove_bucket_files!(c, "site", %{prefix: ""})
   end
+
+  # A project using the library found that an upload's bytes were dropped and every
+  # download answered "null": the mock kept only what putBucketFiles announced.
+  test "buckets keep the bytes uploaded through the proxy and serve them", %{client: c} do
+    Buckets.create_bucket!(c, %{name: "files", visibility: "private"})
+
+    contents = %{
+      "notes.txt" => "plain text\n",
+      "backup.tar.gz" => :zlib.gzip(:crypto.strong_rand_bytes(2048)),
+      "state.json" => ~s({"version": 3, "items": [1, 2]})
+    }
+
+    files = for {path, bytes} <- contents, do: announce(path, bytes)
+    answers = Buckets.put_bucket_files!(c, "files", %{files: files})["files"]
+
+    for %{"path" => path, "status" => "upload", "upload_url" => url} <- answers do
+      assert %{"object" => %{"path" => ^path, "sha256" => sha, "size" => size}} =
+               assert_conforms("uploadThroughProxy", put(c, url, contents[path]))
+
+      assert sha == sha256(contents[path])
+      assert size == byte_size(contents[path])
+    end
+
+    got = Buckets.get_bucket_files!(c, "files", %{paths: Map.keys(contents)})["objects"]
+    assert length(got) == 3
+
+    for %{"path" => path, "sha256" => sha, "size" => size, "download_url" => url} <- got do
+      bytes = Files.download_through_proxy!(c, %{x_upload_url: url})
+      assert bytes == contents[path]
+      assert sha256(bytes) == sha
+      assert byte_size(bytes) == size
+    end
+
+    # The same bytes under another path are stored already, by content.
+    assert %{"files" => [%{"status" => "stored"}]} =
+             Buckets.put_bucket_files!(c, "files", %{
+               files: [announce("copy.txt", contents["notes.txt"])]
+             })
+
+    assert [%{"download_url" => url}] =
+             Buckets.get_bucket_files!(c, "files", %{paths: ["copy.txt"]})["objects"]
+
+    assert Files.download_through_proxy!(c, %{x_upload_url: url}) == contents["notes.txt"]
+  end
+
+  test "a bucket upload or download is refused as the platform refuses it", %{client: c} do
+    Buckets.create_bucket!(c, %{name: "files", visibility: "private"})
+    file = announce("a.txt", "the bytes")
+
+    assert %{"files" => [%{"upload_url" => url}]} =
+             Buckets.put_bucket_files!(c, "files", %{files: [file]})
+
+    # Other bytes of the announced size, then another size.
+    assert {:error, %SpaceEnv.Error{status: 400, code: "digest_mismatch"}} =
+             put(c, url, "the bytez")
+
+    assert {:error, %SpaceEnv.Error{status: 400, code: "bad_request"}} = put(c, url, "short")
+
+    assert {:error, %SpaceEnv.Error{status: 401, code: "invalid_lease"}} =
+             put(c, "http://169.254.42.1/b/not-a-lease", "the bytes")
+
+    # Announced but never uploaded: listed, but its bytes are not there.
+    assert [%{"download_url" => download}] =
+             Buckets.get_bucket_files!(c, "files", %{paths: ["a.txt"]})["objects"]
+
+    assert {:error, %SpaceEnv.Error{status: 404, code: "not_found"}} =
+             Files.download_through_proxy(c, %{x_upload_url: download})
+
+    # An upload lease does not read, nor a download one write.
+    assert {:error, %SpaceEnv.Error{status: 401, code: "invalid_lease"}} =
+             Files.download_through_proxy(c, %{x_upload_url: url})
+
+    assert {:error, %SpaceEnv.Error{status: 401, code: "invalid_lease"}} =
+             put(c, download, "the bytes")
+
+    # Uploaded after all, the earlier download URL reads it.
+    assert {:ok, _} = put(c, url, "the bytes")
+    assert Files.download_through_proxy!(c, %{x_upload_url: download}) == "the bytes"
+  end
+
+  defp announce(path, bytes), do: %{path: path, sha256: sha256(bytes), size: byte_size(bytes)}
+
+  defp sha256(bytes), do: :sha256 |> :crypto.hash(bytes) |> Base.encode16(case: :lower)
+
+  defp put(c, url, bytes), do: Files.upload_through_proxy(c, %{x_upload_url: url, body: bytes})
+
+  defp put!(c, url, bytes), do: {:ok, _} = put(c, url, bytes)
 
   test "credentials", %{client: c} do
     assert %{"value_b64" => b64} = Credentials.get_credential!(c, "DB_PASSWORD")
