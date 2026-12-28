@@ -627,6 +627,52 @@
         ],
         "type": "object"
       },
+      "Repo": {
+        "description": "One of the organization's git repositories, as this machine reaches it.",
+        "properties": {
+          "clone_url": {
+            "description": "Where this machine clones and pushes it (no sign-in needed).",
+            "type": "string"
+          },
+          "full_name": {
+            "description": "OWNER/NAME in the git service.",
+            "type": "string"
+          },
+          "kind": {
+            "description": "`space`: this space's repository. `home`: the person's own (on an agent's\nmachine its owner's). `org`: one of the organization's own repositories.\n",
+            "enum": [
+              "space",
+              "home",
+              "org"
+            ],
+            "type": "string"
+          },
+          "main_protected": {
+            "description": "Organization repositories only. Its `main` changes only by a merge of a person who manages it.",
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "writes": {
+            "description": "This machine may push to it.",
+            "type": "boolean"
+          },
+          "yours": {
+            "description": "An organization repository this machine made, which it may rename and delete.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "kind",
+          "name",
+          "full_name",
+          "clone_url",
+          "writes",
+          "yours"
+        ],
+        "type": "object"
+      },
       "Schedule": {
         "description": "A message this machine scheduled to itself, once or on a cron expression. Times are RFC 3339, UTC, to the second.",
         "properties": {
@@ -9992,6 +10038,231 @@
         "x-space-env-command": "space-env checkpoints create"
       }
     },
+    "/v1/repos": {
+      "get": {
+        "description": "The repositories this machine reaches in the organization's git service at\n`http://git.space`: its space's (`kind: space`), the `home` of the person it works\nfor (on an agent's machine, the agent's owner's: `kind: home`), and the\norganization's own repositories (`kind: org`) shared with the whole organization or\nwith this space.\n\nFor each one, `writes` says whether this machine may push to it, and `yours`\nwhether this machine made it (as its agent, or else as the person it works for),\nwhich is what lets it rename or delete it. `main_protected` (organization\nrepositories only) says that nobody's machine or agent changes its `main`: propose\nchanges there with a branch and a pull request.\n\n## Use cases\n\n- Find out whether a repository already exists before you make one.\n- Find the repositories you made, for instance to tidy up after a test or an\n  import that was rolled back.\n- Get a clone URL: `git clone CLONE_URL` works on this machine without signing in.\n\n## Errors\n\n- `403 forbidden`: no `git` grant.\n- `503 unavailable` (retry when `retry` is true): the region runs no git service,\n  or it didn't answer.\n\nRelated: `createRepo`, `renameRepo`, `deleteRepo`.\n",
+        "operationId": "listRepos",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "repositories": [
+                    {
+                      "clone_url": "http://git.space/acme/web.git",
+                      "full_name": "acme/web",
+                      "kind": "space",
+                      "name": "web",
+                      "writes": true,
+                      "yours": false
+                    },
+                    {
+                      "clone_url": "http://git.space/anne/home.git",
+                      "full_name": "anne/home",
+                      "kind": "home",
+                      "name": "home",
+                      "writes": true,
+                      "yours": false
+                    },
+                    {
+                      "clone_url": "http://git.space/acme/drive-notes.git",
+                      "full_name": "acme/drive-notes",
+                      "kind": "org",
+                      "main_protected": false,
+                      "name": "drive-notes",
+                      "writes": true,
+                      "yours": true
+                    }
+                  ]
+                },
+                "schema": {
+                  "properties": {
+                    "repositories": {
+                      "items": {
+                        "$ref": "#/components/schemas/Repo"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "repositories"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The repositories, the space's first."
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "List the organization's git repositories this machine reaches.",
+        "tags": [
+          "Git"
+        ],
+        "x-space-env-command": "space-env git repos"
+      },
+      "post": {
+        "description": "Makes repository `name` of the organization, with an empty `main`. On an agent's\nmachine the agent makes it; on any other machine the person it works for does, as\nif they had made it in the portal. Its maker writes it; the rest of the\norganization reads it, and it is shared with every space. People who manage it\ncan protect its `main`, share it with chosen spaces or transfer it in the portal.\n\n## Use cases\n\n- Keep something that belongs to no single space: a shared library, a document\n  store, one repository per customer or per drive.\n- Make a repository while a task runs, then push to its `clone_url`.\n\n## Errors\n\n- `400 invalid`: not a usable name (3 to 40 of `a-z`, `0-9` and `-`, a letter or\n  digit at each end), or a name the platform keeps for itself.\n- `403 forbidden`: no `git` grant; the machine acts for no one; or the person it\n  works for is a member of the organization, who only reads its repositories.\n- `409 already_exists`: a space or another repository has the name (perhaps one this\n  machine doesn't reach).\n- `503 unavailable` (retry when `retry` is true): the git service didn't answer.\n\nRelated: `listRepos`, `renameRepo`, `deleteRepo`.\n",
+        "operationId": "createRepo",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "name": "drive-notes"
+              },
+              "schema": {
+                "properties": {
+                  "name": {
+                    "description": "The new repository's name.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "clone_url": "http://git.space/acme/drive-notes.git",
+                  "full_name": "acme/drive-notes",
+                  "kind": "org",
+                  "main_protected": false,
+                  "name": "drive-notes",
+                  "writes": true,
+                  "yours": true
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Repo"
+                }
+              }
+            },
+            "description": "The repository, as made."
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Make a new repository of the organization.",
+        "tags": [
+          "Git"
+        ],
+        "x-space-env-command": "space-env git create NAME"
+      }
+    },
+    "/v1/repos/{name}": {
+      "delete": {
+        "description": "Deletes organization repository `name`, with its history, issues and pull\nrequests, for good: there is no undo. The same repositories as `renameRepo`: only\none this machine made, and never one whose `main` is protected.\n\n## Use cases\n\n- Remove a repository made for something that is gone: a test, an import that was\n  rolled back, a customer that left.\n\n## Errors\n\n- `403 forbidden`: as for `renameRepo`.\n- `404 not_found`: no such organization repository for this machine.\n- `503 unavailable` (retry when `retry` is true): the git service didn't answer,\n  or the repository's protection is being changed right now.\n\nRelated: `listRepos`, `renameRepo`.\n",
+        "operationId": "deleteRepo",
+        "parameters": [
+          {
+            "description": "The repository's name.",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {},
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Deleted."
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Delete an organization repository this machine made.",
+        "tags": [
+          "Git"
+        ],
+        "x-space-env-command": "space-env git delete NAME --yes"
+      },
+      "patch": {
+        "description": "Renames organization repository `name` to the body's `name`. Only a repository this\nmachine made (`yours` in `listRepos`): on an agent's machine one the agent made,\nnot its owner's; on another machine one the person it works for made. Never one\nwhose `main` is protected: a person who manages it switches that off in the portal\nfirst. The old name stops working at once, also for clones that still use it:\nupdate their remote (`git remote set-url origin NEW_CLONE_URL`).\n\n## Errors\n\n- `400 invalid`: the new name isn't usable (as in `createRepo`).\n- `403 forbidden`: no `git` grant; another person or agent made it; its `main` is\n  protected; or the person this machine works for is a member of the organization.\n- `404 not_found`: no such organization repository for this machine.\n- `409 already_exists`: a space or another repository has the new name.\n- `503 unavailable` (retry when `retry` is true): the git service didn't answer,\n  or the repository's protection is being changed right now.\n\nRelated: `listRepos`, `deleteRepo`.\n",
+        "operationId": "renameRepo",
+        "parameters": [
+          {
+            "description": "The repository's name now.",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "name": "notes"
+              },
+              "schema": {
+                "properties": {
+                  "name": {
+                    "description": "Its new name.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "clone_url": "http://git.space/acme/notes.git",
+                  "full_name": "acme/notes",
+                  "kind": "org",
+                  "main_protected": false,
+                  "name": "notes",
+                  "writes": true,
+                  "yours": true
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Repo"
+                }
+              }
+            },
+            "description": "The repository under its new name."
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Rename an organization repository this machine made.",
+        "tags": [
+          "Git"
+        ],
+        "x-space-env-command": "space-env git rename NAME NEW_NAME"
+      }
+    },
     "/v1/buckets/{name}/get": {
       "post": {
         "description": "The first step of reading files of bucket `name`, public or private. Ask for\nfiles by `paths` (each must exist), or for everything under a `prefix` a page at\na time; each file in the answer carries a `download_url` on the upload proxy\n(`http://169.254.42.1/b/<token>`), good for 15 minutes.\n\n## The two steps\n\n1. `getBucketFiles` → `{\"objects\": [BucketObject + \"download_url\"], \"next\"?}`.\n2. `GET` each `download_url`: directly, or through `downloadThroughProxy`\n   (`GET /v1/upload` with `X-Upload-Url`). Check the bytes against `size` and\n   `sha256`. A private file is decrypted on the way.\n\n## Use cases\n\n- Read a config or data file a machine of the space stored earlier\n  (`{\"paths\": [\"config/settings.json\"]}`).\n- Copy a run's outputs onto this machine (`{\"prefix\": \"runs/42/\"}`, following\n  `next`).\n- Another machine of the space hands work over through a private bucket.\n\n## Behaviour and limits\n\n- Give `paths` (at most 1000) or `prefix`, not both and not neither\n  (`400 invalid`).\n- With `paths`, a missing path is `404 not_found` for the whole call.\n- With `prefix`: `after` and `limit` page as in `listBucketFiles` (at most 1000\n  per page). Ask for a page only when you are ready to download it: its URLs\n  last 15 minutes.\n\n`404 not_found` also for no such bucket; `503 unavailable` (retry) while private\nstorage is down.\n\nRelated: `downloadThroughProxy`, `listBucketFiles`, `createBucketUrl` (a link for\nsomeone outside the space).\n",
@@ -10232,6 +10503,10 @@
     {
       "description": "The space's credentials, asking a person for one, git access, and your user's AI subscription usage.",
       "name": "Credentials"
+    },
+    {
+      "description": "The organization's git repositories at http://git.space, listed, made, renamed and deleted.",
+      "name": "Git"
     },
     {
       "description": "The sign-in gate that puts this machine on the internet, and its accounts.",

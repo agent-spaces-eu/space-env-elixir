@@ -80,6 +80,7 @@ defmodule SpaceEnv.MixProject do
           SpaceEnv.Files,
           SpaceEnv.Buckets,
           SpaceEnv.Credentials,
+          SpaceEnv.Git,
           SpaceEnv.WebPortal,
           SpaceEnv.Services
         ],
