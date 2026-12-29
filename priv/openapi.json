@@ -648,7 +648,7 @@
             "type": "string"
           },
           "main_protected": {
-            "description": "Organization repositories only. Its `main` changes only by a merge of a person who manages it.",
+            "description": "Organization repositories only. `true`: no machine or agent can change its `main`.\nThe people who manage the repository merge pull requests into it, and the person\nwho holds the repository can also push to it from their own computer.",
             "type": "boolean"
           },
           "name": {
