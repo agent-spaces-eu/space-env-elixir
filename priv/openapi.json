@@ -5061,6 +5061,63 @@
         "x-space-env-command": "space-env web-portal users"
       }
     },
+    "/v1/space/repos": {
+      "post": {
+        "description": "As `createRepo`, but the repository is shared with this machine's space only: no\nother space's machines, agents or keys reach it. Its maker writes it and the rest of\nthis space reads it. The organization's owners and admins can share it more widely\nlater, in the portal; a machine can't change its sharing afterwards.\n\n## Use cases\n\n- Keep notes, a drive or an import that only this space's work needs, out of the\n  other spaces' lists.\n\n## Errors\n\nAs `createRepo`; also `404` from a machine that has no such call yet (its platform\nlayer is older: it makes no repository then, so try again after its next restart,\nor use `createRepo` if the whole organization may read it).\n\nRelated: `createRepo`, `listRepos`.\n",
+        "operationId": "createSpaceRepo",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "name": "drive-notes"
+              },
+              "schema": {
+                "properties": {
+                  "name": {
+                    "description": "The new repository's name.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "clone_url": "http://git.space/acme/drive-notes.git",
+                  "full_name": "acme/drive-notes",
+                  "kind": "org",
+                  "main_protected": false,
+                  "name": "drive-notes",
+                  "writes": true,
+                  "yours": true
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Repo"
+                }
+              }
+            },
+            "description": "The repository, as made."
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Make a new repository of the organization for this space alone.",
+        "tags": [
+          "Git"
+        ],
+        "x-space-env-command": "space-env git create NAME --space-only"
+      }
+    },
     "/v1/credential-requests/{id}/wait": {
       "post": {
         "description": "Waits up to `timeout_s` seconds (at most 60 per call) for this machine's\ncredential request `id` to leave `open`: `filled`, `dismissed`, `expired` or\n`cancelled`. It answers as soon as that happens, or with the request still `open`\nwhen the time is up: call again to keep waiting (a person may take hours).\n\nOnce `filled`:\n\n- a plain request: read the value with `getCredential` (`request.secret` names\n  it);\n- a `host` or `kind` request: use `request.placeholder` (`asp_env_NAME`) in the\n  request header; the proxy swaps in the value;\n- a `one_time` request: the answer carries `value_b64`, the first time only\n  (within 15 minutes of the fill). Later calls answer the request without it.\n\n## Use cases\n\n- Block a task until the person answers, in a loop of 60-second calls, as\n  `space-env credential request ... --wait` does.\n- Poll once (`timeout_s` 0) to see where a request stands.\n\n## Errors\n\n- `400 invalid`: `id` is not a UUID (the id from `requestCredential`).\n- `404 not_found`: no such request of this machine (or of its agent).\n\nRelated: `requestCredential`, `cancelCredentialRequest`.\n",
@@ -10108,7 +10165,7 @@
         "x-space-env-command": "space-env git repos"
       },
       "post": {
-        "description": "Makes repository `name` of the organization, with an empty `main`. On an agent's\nmachine the agent makes it; on any other machine the person it works for does, as\nif they had made it in the portal. Its maker writes it; the rest of the\norganization reads it, and it is shared with every space. People who manage it\ncan protect its `main`, share it with chosen spaces or transfer it in the portal.\n\n## Use cases\n\n- Keep something that belongs to no single space: a shared library, a document\n  store, one repository per customer or per drive.\n- Make a repository while a task runs, then push to its `clone_url`.\n\n## Errors\n\n- `400 invalid`: not a usable name (3 to 40 of `a-z`, `0-9` and `-`, a letter or\n  digit at each end), or a name the platform keeps for itself.\n- `403 forbidden`: no `git` grant; the machine acts for no one; or the person it\n  works for is a member of the organization, who only reads its repositories.\n- `409 already_exists`: a space or another repository has the name (perhaps one this\n  machine doesn't reach).\n- `503 unavailable` (retry when `retry` is true): the git service didn't answer.\n\nRelated: `listRepos`, `renameRepo`, `deleteRepo`.\n",
+        "description": "Makes repository `name` of the organization, with an empty `main`. On an agent's\nmachine the agent makes it; on any other machine the person it works for does, as\nif they had made it in the portal. Its maker writes it; the rest of the\norganization reads it, and it is shared with every space (`createSpaceRepo`\nshares it with this machine's space alone). People who manage it can protect its\n`main`, share it with chosen spaces or transfer it in the portal; a machine sets\nits sharing only when it makes it.\n\n## Use cases\n\n- Keep something that belongs to no single space: a shared library, a document\n  store, one repository per customer or per drive.\n- Make a repository while a task runs, then push to its `clone_url`.\n\n## Errors\n\n- `400 invalid`: not a usable name (3 to 40 of `a-z`, `0-9` and `-`, a letter or\n  digit at each end), or a name the platform keeps for itself.\n- `403 forbidden`: no `git` grant; the machine acts for no one; or the person it\n  works for is a member of the organization, who only reads its repositories.\n- `409 already_exists`: a space or another repository has the name (perhaps one this\n  machine doesn't reach).\n- `503 unavailable` (retry when `retry` is true): the git service didn't answer.\n\nRelated: `listRepos`, `renameRepo`, `deleteRepo`.\n",
         "operationId": "createRepo",
         "requestBody": {
           "content": {
