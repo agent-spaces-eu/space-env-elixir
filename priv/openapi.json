@@ -273,6 +273,13 @@
       "CredentialRequest": {
         "description": "A request this machine made for a credential, as it stands. Status `open` until\nthe person fills or dismisses it, it expires (after 7 days), or the machine\ncancels it.\n",
         "properties": {
+          "access": {
+            "description": "What a `github_connection` request asks that the space's agents may do, `propose` or `full`; null for any other.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "agent_id": {
             "description": "The agent that asked, when it was an agent; null for the machine itself.",
             "type": [
@@ -1612,6 +1619,10 @@
               "kind"
             ],
             "type": "object"
+          },
+          "agent_machine": {
+            "description": "Whether this is an agent's own machine. Only those may change repositories through\nthe space's GitHub connection; every other machine reads them.\n",
+            "type": "boolean"
           },
           "claude_entrypoint": {
             "description": "The organization's Claude Code client label, when an operator set one.",
@@ -5517,7 +5528,8 @@
                       "default_branch": "main",
                       "full_name": "acme/crm",
                       "private": true,
-                      "pushed_at": "2026-12-17T14:02:11Z"
+                      "pushed_at": "2026-12-17T14:02:11Z",
+                      "writable": true
                     }
                   ]
                 },
@@ -5543,6 +5555,10 @@
                               "string",
                               "null"
                             ]
+                          },
+                          "writable": {
+                            "description": "The space's agents may change it now, not only read it.",
+                            "type": "boolean"
                           }
                         },
                         "required": [
@@ -6471,7 +6487,7 @@
     },
     "/v1/forges/{forge}": {
       "get": {
-        "description": "The space's connection to `forge` (`github`), or `null` when it has none. A space\nconnects to GitHub through the platform's GitHub App, which reads only the\nrepositories the person picked on GitHub's install screen; `space-env github\nconnect` asks for it with a card beside the chat.\n\nIn a connected space git needs nothing more: `git clone https://github.com/OWNER/REPO`\nworks with no token in the machine, since the platform puts the connection's\nshort-lived token in for the placeholder on the way out.\n\n## Use cases\n\n- Check whether the space can read GitHub before asking the person for a token.\n- Say which GitHub account the space reads, and how many of its repositories.\n\n## Errors\n\n- `400 invalid`: a forge other than `github`.\n- `403 forbidden`: no `secrets.list` grant.\n\nRelated: `listForgeRepos`, `getGitCredential`.\n",
+        "description": "The space's connection to `forge` (`github`), or `null` when it has none. A space\nconnects to GitHub through the platform's GitHub App, which reaches only the\nrepositories the person picked on GitHub's install screen; `space-env github\nconnect` asks for it with a card beside the chat.\n\nIt reads. What the space's agents may change is `access`, which an owner or admin of\nthe space sets in the portal and an agent can ask for (`requestCredential`). Changes\nwork from an agent's own machine only (`machine_writes`), whatever the access.\n\nIn a connected space git needs nothing more: `git clone https://github.com/OWNER/REPO`\nworks with no token in the machine, since the platform puts the connection's\nshort-lived token in for the placeholder on the way out.\n\n## Use cases\n\n- Check whether the space can read GitHub before asking the person for a token.\n- Say which GitHub account the space reads, and how many of its repositories.\n- Check whether this machine can push before starting the work.\n\n## Errors\n\n- `400 invalid`: a forge other than `github`.\n- `403 forbidden`: no `secrets.list` grant.\n\nRelated: `listForgeRepos`, `getGitCredential`.\n",
         "operationId": "getForgeConnection",
         "parameters": [
           {
@@ -6493,9 +6509,13 @@
               "application/json": {
                 "example": {
                   "connection": {
+                    "access": "propose",
                     "account": "acme",
                     "forge": "github",
-                    "repositories": 2
+                    "machine_writes": true,
+                    "repositories": 2,
+                    "waiting_for_approval": false,
+                    "writable_repositories": 1
                   }
                 },
                 "schema": {
@@ -6507,6 +6527,15 @@
                         },
                         {
                           "properties": {
+                            "access": {
+                              "description": "What the space's agents may do there.",
+                              "enum": [
+                                "read",
+                                "propose",
+                                "full"
+                              ],
+                              "type": "string"
+                            },
                             "account": {
                               "description": "The GitHub account (user or organization) the app is installed on.",
                               "type": "string"
@@ -6515,8 +6544,20 @@
                               "description": "The forge, `github`.",
                               "type": "string"
                             },
+                            "machine_writes": {
+                              "description": "Whether this is an agent's own machine, the only kind that changes anything on GitHub.",
+                              "type": "boolean"
+                            },
                             "repositories": {
                               "description": "How many of its repositories this space may read.",
+                              "type": "integer"
+                            },
+                            "waiting_for_approval": {
+                              "description": "An owner of the account has yet to approve the app's permissions on GitHub; agents only read until then.",
+                              "type": "boolean"
+                            },
+                            "writable_repositories": {
+                              "description": "In how many of the repositories they may do more than read.",
                               "type": "integer"
                             }
                           },
@@ -6870,13 +6911,14 @@
     },
     "/v1/whoami": {
       "get": {
-        "description": "Answers this machine's name and id, its organization and space, who created it,\nthe person it acts for (and that person's role), and the grants it holds. On an\nagent's machine it also answers the agent (the machine *is* the agent).\n\n**When to use it.** Call it first whenever you are unsure what you may do, and\nbefore any call whose permission depends on who you are. It needs no grant beyond\n`identity`, which every machine holds, and it never fails for lack of rights.\n\nUse cases:\n\n- An agent starts a session and wants to know its own name (to tell others where to\n  reply), its space and whether it is an agent (`agent` present) or an ordinary\n  machine.\n- Deciding whether to try something: a machine that acts for a `member`\n  (`on_behalf_of_role`) spawns no agents and creates, forks or changes no machines;\n  check here instead of trying and failing.\n- A limited machine (`grants_limited: true`) checks `grants` before calling an\n  operation that needs, say, `machines`, `schedules` or `topics`.\n- Building links for a person: `git_web` is where people open the organization's\n  git (machines reach it at `http://git.space`).\n\n**Fields to know.** `space` is the space's slug (`project` is the same value, kept for\nolder clients). `created_by` is `user:ID` (a person), `vm:ID` (this machine is a fork\nof that machine) or `operator`; `on_behalf_of` is `user:ID`, the person this machine\nworks for (a fork has its parent's). Both are ids, never names, and null for machines\nolder than the record. `on_behalf_of_role` is that person's role on this space\n(`owner`, `admin`, `developer` or `member`; absent when the platform has none); it is\nnot the agent's `role`, which is the agent's job.\n\n**Errors.** Practically none besides `unavailable` (503, retry) when the platform is\nbriefly unreachable.\n\nRelated: `getStatus` (whether the machine is about to sleep), `listAgents` (the agent\ntree).\n",
+        "description": "Answers this machine's name and id, its organization and space, who created it,\nthe person it acts for (and that person's role), and the grants it holds. On an\nagent's machine it also answers the agent (the machine *is* the agent).\n\n**When to use it.** Call it first whenever you are unsure what you may do, and\nbefore any call whose permission depends on who you are. It needs no grant beyond\n`identity`, which every machine holds, and it never fails for lack of rights.\n\nUse cases:\n\n- An agent starts a session and wants to know its own name (to tell others where to\n  reply), its space and whether it is an agent (`agent` present) or an ordinary\n  machine.\n- Deciding whether to try something: a machine that acts for a `member`\n  (`on_behalf_of_role`) spawns no agents and creates, forks or changes no machines;\n  check here instead of trying and failing.\n- A limited machine (`grants_limited: true`) checks `grants` before calling an\n  operation that needs, say, `machines`, `schedules` or `topics`.\n- Building links for a person: `git_web` is where people open the organization's\n  git (machines reach it at `http://git.space`).\n\n**Fields to know.** `space` is the space's slug (`project` is the same value, kept for\nolder clients). `created_by` is `user:ID` (a person), `vm:ID` (this machine is a fork\nof that machine) or `operator`; `on_behalf_of` is `user:ID`, the person this machine\nworks for (a fork has its parent's). Both are ids, never names, and null for machines\nolder than the record. `on_behalf_of_role` is that person's role on this space\n(`owner`, `admin`, `developer` or `member`; absent when the platform has none); it is\nnot the agent's `role`, which is the agent's job. `agent_machine` says whether this\nis an agent's own machine: only those may change repositories through the space's\nGitHub connection.\n\n**Errors.** Practically none besides `unavailable` (503, retry) when the platform is\nbriefly unreachable.\n\nRelated: `getStatus` (whether the machine is about to sleep), `listAgents` (the agent\ntree).\n",
         "operationId": "whoami",
         "responses": {
           "200": {
             "content": {
               "application/json": {
                 "example": {
+                  "agent_machine": true,
                   "created_by": "vm:3a4b5c6d-7e8f-4901-a2b3-c4d5e6f70819",
                   "git_org": "acme",
                   "git_web": "https://git.agent-spaces.eu",
@@ -8125,7 +8167,7 @@
     },
     "/v1/secrets/{name}/request": {
       "post": {
-        "description": "Asks the person this machine runs on behalf of (for an agent's machine, the\nagent's owner) for credential `name`. They see the request in the portal and the\nAgentSpaces app: its `label` as the title, the `reason`, the `instructions` and a\nbutton to `auth_url`, and choose who the credential belongs to (the space, or\nthem personally, optionally transferable). The answer is the open\n`CredentialRequest`; follow it with `waitCredentialRequest`.\n\n## Where the value goes (the placeholder model)\n\n- **Plain** (no `host`, no `kind`): stored as credential NAME, readable in the\n  machine (`getCredential`, `space-env run --credentials NAME`). For a database\n  password, an SSH key, a git token.\n- **`host`** (and `header`, default `authorization`): stored bound to that host,\n  proxy only. The value never enters any machine: send the placeholder\n  `asp_env_NAME` in that header of requests to the host, and the platform's\n  credential proxy (which reads the machines' HTTPS to that host with its own\n  certificate, which the machines trust) puts the value in. Works from every\n  machine that uses the credential. Not for git over HTTPS: git sends tokens as\n  Basic auth, which the proxy can't swap; ask for a plain one.\n- **`kind`**: an agent account (`anthropic_api_key`, ...), bound to its provider,\n  used through the model gateway.\n- **`one_time`**: nothing is stored; only the waiting caller gets the value, once\n  (`value_b64` of `waitCredentialRequest`), within 15 minutes. For a sign-in code.\n\nThe answer's `placeholder` (`asp_env_NAME`, null for one-time) is what to use for\na bound credential once filled.\n\n## Use cases\n\n- An agent needs a GitHub token for the API: `host` `api.github.com`, `auth_url`\n  `https://github.com/settings/tokens`, instructions on the scopes.\n- A migration needs the staging database password: a plain request.\n- A service sends a sign-in code: `one_time`.\n- A filled key turns out wrong (refused, two values swapped): `replace` asks the\n  person for a new value of a credential this machine asked for before, kept as it\n  was (owner, hosts, readability); no `kind`, `host`, `header` or `one_time` with\n  it. The machine never sees either value.\n\nWrite `label`, `reason` and `instructions` impersonally, for someone on a phone:\n\"GitHub token\", \"Push the fix branch to github.com/acme/api\".\n\n## Behaviour and limits\n\n- Asking again for the same name while a request is open answers that request.\n- A request expires after 7 days; take it back sooner with\n  `cancelCredentialRequest`.\n- At most 10 open requests per machine. `label` at most 60 characters,\n  `reason` at most 500, `instructions` Markdown at most 8 KiB, `auth_url` and\n  `logo_url` https and at most 2048, `auth_url_label` at most 40.\n- A request can't widen access to an existing credential (an extra host, or\n  readable where it is bound): refused now or when the person answers.\n\n## Errors\n\n- `400 invalid`: a bad name or field, `replace` with `kind`/`host`/`header`/\n  `one_time`, or a request that would widen a credential.\n- `403 forbidden`: no `credentials.request` grant.\n- `404 not_found`: `replace` for a credential this machine never asked for.\n- `429 quota`: 10 requests open already.\n- `500 refused`: the machine works for nobody, so there is no one to ask (add the\n  credential in the portal).\n- `503 unavailable`: credentials are not enabled in this region.\n\nRelated: `waitCredentialRequest`, `cancelCredentialRequest`, `listCredentials`,\n`getCredential`.\n",
+        "description": "Asks the person this machine runs on behalf of (for an agent's machine, the\nagent's owner) for credential `name`. They see the request in the portal and the\nAgentSpaces app: its `label` as the title, the `reason`, the `instructions` and a\nbutton to `auth_url`, and choose who the credential belongs to (the space, or\nthem personally, optionally transferable). The answer is the open\n`CredentialRequest`; follow it with `waitCredentialRequest`.\n\n## Where the value goes (the placeholder model)\n\n- **Plain** (no `host`, no `kind`): stored as credential NAME, readable in the\n  machine (`getCredential`, `space-env run --credentials NAME`). For a database\n  password, an SSH key, a git token.\n- **`host`** (and `header`, default `authorization`): stored bound to that host,\n  proxy only. The value never enters any machine: send the placeholder\n  `asp_env_NAME` in that header of requests to the host, and the platform's\n  credential proxy (which reads the machines' HTTPS to that host with its own\n  certificate, which the machines trust) puts the value in. Works from every\n  machine that uses the credential. Not for git over HTTPS: git sends tokens as\n  Basic auth, which the proxy can't swap; ask for a plain one.\n- **`kind`**: an agent account (`anthropic_api_key`, ...), bound to its provider,\n  used through the model gateway.\n- **`one_time`**: nothing is stored; only the waiting caller gets the value, once\n  (`value_b64` of `waitCredentialRequest`), within 15 minutes. For a sign-in code.\n\nThe answer's `placeholder` (`asp_env_NAME`, null for one-time) is what to use for\na bound credential once filled.\n\n## Use cases\n\n- An agent needs a GitHub token for the API: `host` `api.github.com`, `auth_url`\n  `https://github.com/settings/tokens`, instructions on the scopes.\n- A migration needs the staging database password: a plain request.\n- A service sends a sign-in code: `one_time`.\n- A filled key turns out wrong (refused, two values swapped): `replace` asks the\n  person for a new value of a credential this machine asked for before, kept as it\n  was (owner, hosts, readability); no `kind`, `host`, `header` or `one_time` with\n  it. The machine never sees either value.\n- The space's agents need GitHub, or more access there: `kind` `github_connection`\n  for the name `GITHUB`, with `access` `propose` or `full` to change anything. An\n  owner or admin of the space decides; the request is filled once the space's\n  connection allows it (`getForgeConnection`).\n\nWrite `label`, `reason` and `instructions` impersonally, for someone on a phone:\n\"GitHub token\", \"Push the fix branch to github.com/acme/api\".\n\n## Behaviour and limits\n\n- Asking again for the same name while a request is open answers that request; with\n  another `access` it is a request of its own.\n- A request expires after 7 days; take it back sooner with\n  `cancelCredentialRequest`.\n- At most 10 open requests per machine. `label` at most 60 characters,\n  `reason` at most 500, `instructions` Markdown at most 8 KiB, `auth_url` and\n  `logo_url` https and at most 2048, `auth_url_label` at most 40.\n- A request can't widen access to an existing credential (an extra host, or\n  readable where it is bound): refused now or when the person answers.\n\n## Errors\n\n- `400 invalid`: a bad name or field, `replace` with `kind`/`host`/`header`/\n  `one_time`, `access` without kind `github_connection`, or a request that would widen a credential.\n- `403 forbidden`: no `credentials.request` grant.\n- `404 not_found`: `replace` for a credential this machine never asked for.\n- `429 quota`: 10 requests open already.\n- `500 refused`: the machine works for nobody, so there is no one to ask (add the\n  credential in the portal).\n- `503 unavailable`: credentials are not enabled in this region.\n\nRelated: `waitCredentialRequest`, `cancelCredentialRequest`, `listCredentials`,\n`getCredential`.\n",
         "operationId": "requestCredential",
         "parameters": [
           {
@@ -8153,6 +8195,18 @@
               "schema": {
                 "additionalProperties": false,
                 "properties": {
+                  "access": {
+                    "description": "With kind `github_connection` - what the space's agents would do on GitHub. `propose`: push branches, open pull requests, write in issues. `full`: also the default branch, tags, merges and releases. Left out: connect the space, or add a repository.",
+                    "enum": [
+                      "propose",
+                      "full",
+                      null
+                    ],
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
                   "auth_url": {
                     "description": "The https page where the person signs in or creates the credential.",
                     "examples": [
@@ -8198,7 +8252,7 @@
                     ]
                   },
                   "kind": {
-                    "description": "An agent account kind (`mistral_api_key`, `anthropic_api_key`, `openai_api_key`, `gemini_api_key`, `mistral_subscription`, `claude_subscription`, `chatgpt_subscription`, `google_subscription`).",
+                    "description": "An agent account kind (`mistral_api_key`, `anthropic_api_key`, `openai_api_key`, `gemini_api_key`, `mistral_subscription`, `claude_subscription`, `chatgpt_subscription`, `google_subscription`), or `github_connection`: the space's connection to GitHub, with the name `GITHUB`.",
                     "type": [
                       "string",
                       "null"
