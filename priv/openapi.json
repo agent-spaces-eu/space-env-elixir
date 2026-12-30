@@ -301,6 +301,33 @@
             "format": "date-time",
             "type": "string"
           },
+          "fields": {
+            "description": "A set's values, in order (each `secret` and `placeholder` its own); empty for a request for one value.",
+            "items": {
+              "properties": {
+                "label": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "placeholder": {
+                  "type": "string"
+                },
+                "secret": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name",
+                "label",
+                "secret",
+                "placeholder"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
           "id": {
             "description": "The request's id; pass it to `waitCredentialRequest` and `cancelCredentialRequest`.",
             "format": "uuid",
@@ -8167,7 +8194,7 @@
     },
     "/v1/secrets/{name}/request": {
       "post": {
-        "description": "Asks the person this machine runs on behalf of (for an agent's machine, the\nagent's owner) for credential `name`. They see the request in the portal and the\nAgentSpaces app: its `label` as the title, the `reason`, the `instructions` and a\nbutton to `auth_url`, and choose who the credential belongs to (the space, or\nthem personally, optionally transferable). The answer is the open\n`CredentialRequest`; follow it with `waitCredentialRequest`.\n\n## Where the value goes (the placeholder model)\n\n- **Plain** (no `host`, no `kind`): stored as credential NAME, readable in the\n  machine (`getCredential`, `space-env run --credentials NAME`). For a database\n  password, an SSH key, a git token.\n- **`host`** (and `header`, default `authorization`): stored bound to that host,\n  proxy only. The value never enters any machine: send the placeholder\n  `asp_env_NAME` in that header of requests to the host, and the platform's\n  credential proxy (which reads the machines' HTTPS to that host with its own\n  certificate, which the machines trust) puts the value in. Works from every\n  machine that uses the credential. Not for git over HTTPS: git sends tokens as\n  Basic auth, which the proxy can't swap; ask for a plain one.\n- **`kind`**: an agent account (`anthropic_api_key`, ...), bound to its provider,\n  used through the model gateway.\n- **`one_time`**: nothing is stored; only the waiting caller gets the value, once\n  (`value_b64` of `waitCredentialRequest`), within 15 minutes. For a sign-in code.\n\nThe answer's `placeholder` (`asp_env_NAME`, null for one-time) is what to use for\na bound credential once filled.\n\n## Use cases\n\n- An agent needs a GitHub token for the API: `host` `api.github.com`, `auth_url`\n  `https://github.com/settings/tokens`, instructions on the scopes.\n- A migration needs the staging database password: a plain request.\n- A service sends a sign-in code: `one_time`.\n- A filled key turns out wrong (refused, two values swapped): `replace` asks the\n  person for a new value of a credential this machine asked for before, kept as it\n  was (owner, hosts, readability); no `kind`, `host`, `header` or `one_time` with\n  it. The machine never sees either value.\n- The space's agents need GitHub, or more access there: `kind` `github_connection`\n  for the name `GITHUB`, with `access` `propose` or `full` to change anything. An\n  owner or admin of the space decides; the request is filled once the space's\n  connection allows it (`getForgeConnection`).\n\nWrite `label`, `reason` and `instructions` impersonally, for someone on a phone:\n\"GitHub token\", \"Push the fix branch to github.com/acme/api\".\n\n## Behaviour and limits\n\n- Asking again for the same name while a request is open answers that request; with\n  another `access` it is a request of its own.\n- A request expires after 7 days; take it back sooner with\n  `cancelCredentialRequest`.\n- At most 10 open requests per machine. `label` at most 60 characters,\n  `reason` at most 500, `instructions` Markdown at most 8 KiB, `auth_url` and\n  `logo_url` https and at most 2048, `auth_url_label` at most 40.\n- A request can't widen access to an existing credential (an extra host, or\n  readable where it is bound): refused now or when the person answers.\n\n## Errors\n\n- `400 invalid`: a bad name or field, `replace` with `kind`/`host`/`header`/\n  `one_time`, `access` without kind `github_connection`, or a request that would widen a credential.\n- `403 forbidden`: no `credentials.request` grant.\n- `404 not_found`: `replace` for a credential this machine never asked for.\n- `429 quota`: 10 requests open already.\n- `500 refused`: the machine works for nobody, so there is no one to ask (add the\n  credential in the portal).\n- `503 unavailable`: credentials are not enabled in this region.\n\nRelated: `waitCredentialRequest`, `cancelCredentialRequest`, `listCredentials`,\n`getCredential`.\n",
+        "description": "Asks the person this machine runs on behalf of (for an agent's machine, the\nagent's owner) for credential `name`. They see the request in the portal and the\nAgentSpaces app: its `label` as the title, the `reason`, the `instructions` and a\nbutton to `auth_url`, and choose who the credential belongs to (the space, or\nthem personally, optionally transferable). The answer is the open\n`CredentialRequest`; follow it with `waitCredentialRequest`.\n\n## Where the value goes (the placeholder model)\n\n- **Plain** (no `host`, no `kind`): stored as credential NAME, readable in the\n  machine (`getCredential`, `space-env run --credentials NAME`). For a database\n  password, an SSH key, a git token.\n- **`host`** (and `header`, default `authorization`): stored bound to that host,\n  proxy only. The value never enters any machine: send the placeholder\n  `asp_env_NAME` in that header of requests to the host, and the platform's\n  credential proxy (which reads the machines' HTTPS to that host with its own\n  certificate, which the machines trust) puts the value in. Works from every\n  machine that uses the credential. Not for git over HTTPS: git sends tokens as\n  Basic auth, which the proxy can't swap; ask for a plain one.\n- **`kind`**: an agent account (`anthropic_api_key`, ...), bound to its provider,\n  used through the model gateway.\n- **`one_time`**: nothing is stored; only the waiting caller gets the value, once\n  (`value_b64` of `waitCredentialRequest`), within 15 minutes. For a sign-in code.\n\nThe answer's `placeholder` (`asp_env_NAME`, null for one-time) is what to use for\na bound credential once filled.\n\n## A set of values\n\nValues that belong together (an OAuth client ID and its secret, an access key and\nits secret key, a database user and password) are one request: list them in\n`fields`, 2 to 8, the first one `name`, each with a `label` (\"Client secret\"). The\nperson reads the label, reason and instructions once and fills every value in one\nform, or dismisses them all. Each is stored as a plain credential of its own\n(readable in the machine), all for the same owner. A set takes no `kind`, `host`,\n`header` or `one_time`. With `replace` it asks again for every value of a set\nfilled before.\n\n## Use cases\n\n- An agent needs a GitHub token for the API: `host` `api.github.com`, `auth_url`\n  `https://github.com/settings/tokens`, instructions on the scopes.\n- A migration needs the staging database password: a plain request.\n- An app signs its users in with Google: `fields` `GOOGLE_CLIENT_ID` and\n  `GOOGLE_CLIENT_SECRET`, one request with one set of instructions.\n- A service sends a sign-in code: `one_time`.\n- A filled key turns out wrong (refused, two values swapped): `replace` asks the\n  person for a new value of a credential this machine asked for before, kept as it\n  was (owner, hosts, readability); no `kind`, `host`, `header` or `one_time` with\n  it. The machine never sees either value.\n- The space's agents need GitHub, or more access there: `kind` `github_connection`\n  for the name `GITHUB`, with `access` `propose` or `full` to change anything. An\n  owner or admin of the space decides; the request is filled once the space's\n  connection allows it (`getForgeConnection`).\n\nWrite `label`, `reason` and `instructions` impersonally, for someone on a phone:\n\"GitHub token\", \"Push the fix branch to github.com/acme/api\".\n\n## Behaviour and limits\n\n- Asking again for the same name (or the same set of names, in any order) while a\n  request is open answers that request; with another `access` it is a request of its\n  own. A request that shares only some names with an open one is refused (`400\n  invalid`, naming it): cancel that one first.\n- A request expires after 7 days; take it back sooner with\n  `cancelCredentialRequest`.\n- At most 10 open requests per machine. `label` at most 60 characters,\n  `reason` at most 500, `instructions` Markdown at most 8 KiB, `auth_url` and\n  `logo_url` https and at most 2048, `auth_url_label` at most 40.\n- A request can't widen access to an existing credential (an extra host, or\n  readable where it is bound): refused now or when the person answers.\n\n## Errors\n\n- `400 invalid`: a bad name or field, `replace` with `kind`/`host`/`header`/\n  `one_time`, `access` without kind `github_connection`, a `fields` set that is not 2 to 8\n  distinct names starting with `name` or that has `kind`/`host`/`header`/`one_time`, or a\n  request that would widen a credential.\n- `403 forbidden`: no `credentials.request` grant.\n- `404 not_found`: `replace` for a credential this machine never asked for.\n- `429 quota`: 10 requests open already.\n- `500 refused`: the machine works for nobody, so there is no one to ask (add the\n  credential in the portal).\n- `503 unavailable`: credentials are not enabled in this region.\n\nRelated: `waitCredentialRequest`, `cancelCredentialRequest`, `listCredentials`,\n`getCredential`.\n",
         "operationId": "requestCredential",
         "parameters": [
           {
@@ -8225,6 +8252,45 @@
                       "string",
                       "null"
                     ]
+                  },
+                  "fields": {
+                    "description": "A set of related values asked for at once, in order, the first one `name`; each a plain credential of its own, filled together. Left out - `name` alone.",
+                    "examples": [
+                      [
+                        {
+                          "label": "Client ID",
+                          "name": "GOOGLE_CLIENT_ID"
+                        },
+                        {
+                          "label": "Client secret",
+                          "name": "GOOGLE_CLIENT_SECRET"
+                        }
+                      ]
+                    ],
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "label": {
+                          "description": "What it is in words, beside its field.",
+                          "maxLength": 60,
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "name": {
+                          "description": "The credential's name (`A-Z 0-9 _`, starting with a letter).",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "name"
+                      ],
+                      "type": "object"
+                    },
+                    "maxItems": 8,
+                    "minItems": 2,
+                    "type": "array"
                   },
                   "header": {
                     "description": "With `host` - the header the proxy puts it in (default `authorization`).",

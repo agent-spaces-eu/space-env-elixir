@@ -335,6 +335,22 @@ defmodule SpaceEnv.MockTest do
 
     assert {:error, %{status: 404}} =
              Credentials.cancel_credential_request(c, id, %{reason: "again"})
+
+    pair =
+      assert_conforms(
+        "requestCredential",
+        Credentials.request_credential(c, "CLIENT_ID", %{
+          reason: "sign in with Google",
+          fields: [%{name: "CLIENT_ID", label: "Client ID"}, %{name: "CLIENT_SECRET"}]
+        })
+      )
+
+    assert %{"request" => %{"fields" => [%{"label" => "Client ID"}, second]}} = pair
+    assert second["placeholder"] == "asp_env_CLIENT_SECRET"
+
+    # Cancelled by any of its names, as in the region.
+    assert %{"request" => %{"status" => "cancelled", "name" => "CLIENT_ID"}} =
+             Credentials.cancel_credential_request!(c, "CLIENT_SECRET", %{reason: "not needed"})
   end
 
   test "services and wakelocks", %{client: c} do

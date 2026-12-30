@@ -944,6 +944,15 @@ defmodule SpaceEnv.Mock.Handlers do
         "replace" => body["replace"] == true,
         "secret" => name,
         "placeholder" => "asp_env_#{name}",
+        "fields" =>
+          Enum.map(body["fields"] || [], fn f ->
+            %{
+              "name" => f["name"],
+              "label" => f["label"] || "",
+              "secret" => f["name"],
+              "placeholder" => "asp_env_#{f["name"]}"
+            }
+          end),
         "created_at" => now(),
         "expires_at" => now(7 * 86_400)
       })
@@ -1292,7 +1301,11 @@ defmodule SpaceEnv.Mock.Handlers do
 
   defp find_request(s, id) do
     s.credential_requests[id] ||
-      Enum.find(Map.values(s.credential_requests), &(&1["name"] == id and &1["status"] == "open"))
+      Enum.find(
+        Map.values(s.credential_requests),
+        &(&1["status"] == "open" and
+            id in [&1["name"] | Enum.map(&1["fields"] || [], fn f -> f["name"] end)])
+      )
   end
 
   # The bucket lease an `X-Upload-Url` names: {:put | :get, lease}, nil for an unknown
