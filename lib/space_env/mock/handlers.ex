@@ -933,31 +933,34 @@ defmodule SpaceEnv.Mock.Handlers do
   end
 
   defp do_handle("requestCredential", %{path: %{"name" => name}, body: body}, s) do
-    request =
-      Map.merge(tpl("requestCredential")["request"], %{
-        "id" => uuid(),
-        "name" => name,
-        "label" => body["label"] || name,
-        "status" => "open",
-        "close_reason" => "",
-        "one_time" => body["one_time"] == true,
-        "replace" => body["replace"] == true,
-        "secret" => name,
-        "placeholder" => "asp_env_#{name}",
-        "fields" =>
-          Enum.map(body["fields"] || [], fn f ->
-            %{
-              "name" => f["name"],
-              "label" => f["label"] || "",
-              "secret" => f["name"],
-              "placeholder" => "asp_env_#{f["name"]}"
-            }
-          end),
-        "created_at" => now(),
-        "expires_at" => now(7 * 86_400)
-      })
+    names =
+      case body["fields"] || [] do
+        [] -> [name]
+        fields -> Enum.map(fields, & &1["name"])
+      end
 
-    ok(%{"request" => request}, put_in(s.credential_requests[request["id"]], request))
+    # As the region does: the same names (in any order) answer the open request, some of
+    # them only are refused. Another `access` is a request of its own.
+    near =
+      Enum.filter(Map.values(s.credential_requests), fn r ->
+        r["status"] == "open" and r["access"] == body["access"] and
+          not MapSet.disjoint?(MapSet.new(request_names(r)), MapSet.new(names))
+      end)
+
+    case {Enum.find(near, &(Enum.sort(request_names(&1)) == Enum.sort(names))), near} do
+      {nil, []} ->
+        new_credential_request(name, body, s)
+
+      {nil, [other | _]} ->
+        invalid(
+          "this machine has an open credential request (#{other["id"]}) for " <>
+            "#{Enum.join(request_names(other), ", ")}: cancel it first",
+          s
+        )
+
+      {same, _} ->
+        ok(%{"request" => same}, s)
+    end
   end
 
   defp do_handle("waitCredentialRequest", %{path: %{"id" => id}}, s) do
@@ -1299,12 +1302,44 @@ defmodule SpaceEnv.Mock.Handlers do
 
   defp untag(cps, tags), do: Enum.map(cps, &%{&1 | "tags" => &1["tags"] -- tags})
 
+  defp new_credential_request(name, body, s) do
+    request =
+      Map.merge(tpl("requestCredential")["request"], %{
+        "id" => uuid(),
+        "name" => name,
+        "label" => body["label"] || name,
+        "status" => "open",
+        "close_reason" => "",
+        "one_time" => body["one_time"] == true,
+        "replace" => body["replace"] == true,
+        "access" => body["access"],
+        "secret" => name,
+        "placeholder" => "asp_env_#{name}",
+        "fields" =>
+          Enum.map(body["fields"] || [], fn f ->
+            %{
+              "name" => f["name"],
+              "label" => f["label"] || "",
+              "secret" => f["name"],
+              "placeholder" => "asp_env_#{f["name"]}"
+            }
+          end),
+        "created_at" => now(),
+        "expires_at" => now(7 * 86_400)
+      })
+
+    ok(%{"request" => request}, put_in(s.credential_requests[request["id"]], request))
+  end
+
+  # The credentials a request asks for: its fields' names, or its own.
+  defp request_names(%{"fields" => [_ | _] = fields}), do: Enum.map(fields, & &1["name"])
+  defp request_names(%{"name" => name}), do: [name]
+
   defp find_request(s, id) do
     s.credential_requests[id] ||
       Enum.find(
         Map.values(s.credential_requests),
-        &(&1["status"] == "open" and
-            id in [&1["name"] | Enum.map(&1["fields"] || [], fn f -> f["name"] end)])
+        &(&1["status"] == "open" and id in request_names(&1))
       )
   end
 

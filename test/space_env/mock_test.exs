@@ -353,6 +353,32 @@ defmodule SpaceEnv.MockTest do
              Credentials.cancel_credential_request!(c, "CLIENT_SECRET", %{reason: "not needed"})
   end
 
+  test "a credential request that shares only some names with an open one is refused", %{
+    client: c
+  } do
+    ask = fn [first | _] = names ->
+      Credentials.request_credential(c, first, %{
+        reason: "sign in",
+        fields: if(length(names) > 1, do: Enum.map(names, &%{name: &1}), else: [])
+      })
+    end
+
+    assert {:ok, %{"request" => %{"id" => id}}} = ask.(["A", "B"])
+
+    for names <- [["C", "B"], ["B"], ["A", "B", "C"]] do
+      assert {:error, %{status: 400, code: "invalid", message: message}} = ask.(names)
+      assert message =~ id
+    end
+
+    # The same set, in any order, is the open request; a disjoint one is its own.
+    assert {:ok, %{"request" => %{"id" => ^id}}} = ask.(["B", "A"])
+    assert {:ok, %{"request" => %{"id" => other}}} = ask.(["C", "D"])
+    assert other != id
+
+    Credentials.cancel_credential_request!(c, id, %{reason: "not needed"})
+    assert {:ok, _} = ask.(["B"])
+  end
+
   test "services and wakelocks", %{client: c} do
     svc =
       assert_conforms(
