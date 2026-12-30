@@ -3151,7 +3151,7 @@
     },
     "/v1/agents/{name}": {
       "delete": {
-        "description": "Ends an agent below the caller's agent for good: first the agents below it (deepest\nfirst), then the agent itself; each with its own machine and the ordinary machines it\ncreated. Never the caller itself, nor an agent it did not spawn (directly or through\nits subagents). The answer lists the agents and machines deleted, in the order\ndeleted.\n\nThis cannot be undone. Collect what you need from the agent's machines first; to only\npause an agent, use `updateAgent` with `state: stopped`.\n\n**Who may call it.** Only an agent's machine (a Claude Code session's machine while its\nmember is on the roster), with the `agents` grant; elsewhere `invalid`. Not for a\nmachine acting for a member who only reads (`forbidden`).\n\nUse cases:\n- Clean up a subagent and everything it made once its task is merged.\n- Remove a whole branch of the agent tree that went the wrong way.\n\nErrors: `refused` (500) for an agent not below you; `not_found` (404).\n\nRelated: `updateAgent`, `listAgents`, `deleteMachine`.\n",
+        "description": "Ends an agent below the caller's agent for good: first the agents below it (deepest\nfirst), then the agent itself; each with its own machine. Never the caller itself,\nnor an agent it did not spawn (directly or through its subagents).\n\nThe ordinary machines those agents created, and the machines those created, stay:\nthe ones the agents created are the caller's from then on, so it can use or delete\nthem later. A machine one of them made may run something still in use, such as a\nscheduled job. To delete them as well, `delete_machines` names every one of them; any\nother list is `refused` and nothing is deleted, and the refusal names them. The\nanswer lists the agents and machines deleted, in the order deleted, and the machines\nkept.\n\nThis cannot be undone. Collect what you need from the agent's machines first; to only\npause an agent, use `updateAgent` with `state: stopped`.\n\n**Who may call it.** Only an agent's machine (a Claude Code session's machine while its\nmember is on the roster), with the `agents` grant; elsewhere `invalid`. Not for a\nmachine acting for a member who only reads (`forbidden`).\n\nUse cases:\n- Clean up a subagent once its task is merged, and the machines it made when nothing still runs on them.\n- Remove a whole branch of the agent tree that went the wrong way.\n\nErrors: `refused` (500) for an agent not below you, or a `delete_machines` that does\nnot name exactly the machines they made; `not_found` (404).\n\nRelated: `updateAgent`, `listAgents`, `deleteMachine`.\n",
         "operationId": "deleteAgent",
         "parameters": [
           {
@@ -3160,6 +3160,16 @@
             "in": "path",
             "name": "name",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The machines the deleted agents created (and the machines those created), every\none of them, comma-separated: they are deleted too. Leave it out to keep them.\n",
+            "example": "web-dev,web-db",
+            "in": "query",
+            "name": "delete_machines",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -3174,11 +3184,11 @@
                     "dev-tests",
                     "dev"
                   ],
-                  "machines": [
-                    "dev-tests",
-                    "web-dev",
-                    "dev"
-                  ]
+                  "kept": [
+                    "web-db",
+                    "web-dev"
+                  ],
+                  "machines": []
                 },
                 "schema": {
                   "properties": {
@@ -3189,8 +3199,15 @@
                       },
                       "type": "array"
                     },
+                    "kept": {
+                      "description": "The names of the machines they made that stay, by name. The ones the agents created are the caller's now; the ones their machines made stay those machines'.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
                     "machines": {
-                      "description": "The names of the machines deleted with them, in the order deleted.",
+                      "description": "The names of the machines they made that were deleted with them (`delete_machines`), in the order deleted.",
                       "items": {
                         "type": "string"
                       },
@@ -3199,19 +3216,20 @@
                   },
                   "required": [
                     "deleted",
-                    "machines"
+                    "machines",
+                    "kept"
                   ],
                   "type": "object"
                 }
               }
             },
-            "description": "The agents and machines deleted, deepest first."
+            "description": "The agents and machines deleted, deepest first, and the machines kept."
           },
           "default": {
             "$ref": "#/components/responses/Error"
           }
         },
-        "summary": "Delete an agent below you, its subagents and their machines.",
+        "summary": "Delete an agent below you and its subagents; the machines they made stay unless named.",
         "tags": [
           "Agents"
         ],
