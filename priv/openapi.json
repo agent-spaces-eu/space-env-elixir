@@ -9584,13 +9584,14 @@
     },
     "/v1/secrets": {
       "get": {
-        "description": "Lists the credentials this machine can use, by name, never with values: the\nspace's, and the personal ones of the person the machine works for (a personal\ncredential shadows a space credential of the same name on that person's\nmachines).\n\n## Readable or proxy only\n\nEach credential is used one of two ways, never both:\n\n- `guest_readable: true`: anything in the machine can read the value\n  (`getCredential`, `space-env run --credentials NAME -- COMMAND`). For what isn't\n  a web request: a database password, an SSH key, a git token.\n- `guest_readable: false` (proxy only): the value never enters the machine. Put\n  the placeholder `asp_env_NAME` where the value would go (for example\n  `Authorization: Bearer asp_env_GITHUB_TOKEN`); the platform's credential proxy\n  swaps in the real value, only in requests to the hosts the credential is bound\n  to (and only in the header it is bound to). Model provider keys and\n  subscriptions work like this through the model gateway.\n\nOne with `workflow_only: true` works only in a step of a workflow that names it, while\nthe step runs. Elsewhere it is refused (`forbidden`, or a 403 from the proxy): asking\nagain doesn't help.\n\n## Use cases\n\n- Check whether a credential exists before asking a person for it\n  (`requestCredential`).\n- Decide between reading a value and using its placeholder.\n- See when a credential was last set (`updated_unix`), for example after a\n  person filled your request.\n\n`403 forbidden` without the `secrets.list` grant; `503 unavailable` (retry) when\nthe credential service is briefly unreachable.\n\nRelated: `getCredential`, `requestCredential`, `getGitCredential`.\n",
+        "description": "Lists the credentials this machine can use, by name, never with values: the\nspace's, and the personal ones of the person the machine works for (a personal\ncredential shadows a space credential of the same name on that person's\nmachines).\n\n## Environments\n\nA machine in one of the space's environments (staging, production) uses the\nenvironment's credential of a name, else the space's, and none of a member's\npersonal ones, except the AI subscription of the person it works for.\n`environment` names it; `source` says where each credential comes from. A\nworkflow step on a copy of such a machine has its environment while the step\nruns. A machine can't join, leave or change an environment: a space's admin\ndoes that in the portal or with `space environments`.\n\n## Readable or proxy only\n\nEach credential is used one of two ways, never both:\n\n- `guest_readable: true`: anything in the machine can read the value\n  (`getCredential`, `space-env run --credentials NAME -- COMMAND`). For what isn't\n  a web request: a database password, an SSH key, a git token.\n- `guest_readable: false` (proxy only): the value never enters the machine. Put\n  the placeholder `asp_env_NAME` where the value would go (for example\n  `Authorization: Bearer asp_env_GITHUB_TOKEN`); the platform's credential proxy\n  swaps in the real value, only in requests to the hosts the credential is bound\n  to (and only in the header it is bound to). Model provider keys and\n  subscriptions work like this through the model gateway.\n\nOne with `workflow_only: true` works only in a step of a workflow that names it, while\nthe step runs. Elsewhere it is refused (`forbidden`, or a 403 from the proxy): asking\nagain doesn't help.\n\n## Use cases\n\n- Check whether a credential exists before asking a person for it\n  (`requestCredential`).\n- Decide between reading a value and using its placeholder.\n- See when a credential was last set (`updated_unix`), for example after a\n  person filled your request.\n\n`403 forbidden` without the `secrets.list` grant; `503 unavailable` (retry) when\nthe credential service is briefly unreachable.\n\nRelated: `getCredential`, `requestCredential`, `getGitCredential`.\n",
         "operationId": "listCredentials",
         "responses": {
           "200": {
             "content": {
               "application/json": {
                 "example": {
+                  "environment": null,
                   "secrets": [
                     {
                       "account": null,
@@ -9598,6 +9599,7 @@
                       "kind": null,
                       "name": "DB_PASSWORD",
                       "personal": false,
+                      "source": "space",
                       "updated_unix": 1766052900
                     },
                     {
@@ -9606,6 +9608,7 @@
                       "kind": null,
                       "name": "GITHUB_TOKEN",
                       "personal": true,
+                      "source": "personal",
                       "updated_unix": 1766049300
                     },
                     {
@@ -9614,12 +9617,29 @@
                       "kind": "anthropic_api_key",
                       "name": "ANTHROPIC_API_KEY",
                       "personal": false,
+                      "source": "space",
                       "updated_unix": 1765790100
                     }
                   ]
                 },
                 "schema": {
                   "properties": {
+                    "environment": {
+                      "description": "The environment the machine is in (or, during a workflow step on a copy, the copied machine's), null when it is in none.",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "description": "The environment's name (`a-z 0-9 -`), such as `staging`.",
+                          "type": "string"
+                        }
+                      },
+                      "type": [
+                        "object",
+                        "null"
+                      ]
+                    },
                     "secrets": {
                       "description": "One entry per credential this machine can use.",
                       "items": {
@@ -9646,6 +9666,16 @@
                           "personal": {
                             "description": "Whether it is the personal credential of the person the machine works for (else the space's).",
                             "type": "boolean"
+                          },
+                          "source": {
+                            "description": "Where it comes from - `environment` (the machine's environment's, over the space's of the same name), `space`, `personal` (the person's own, only outside environments) or `subscription` (the person's AI subscription).",
+                            "enum": [
+                              "environment",
+                              "space",
+                              "personal",
+                              "subscription"
+                            ],
+                            "type": "string"
                           },
                           "updated_unix": {
                             "description": "When its value was last set, in Unix seconds (0 or absent - unknown).",
