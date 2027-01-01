@@ -1103,7 +1103,7 @@
         ],
         "properties": {
           "data": {
-            "description": "Structured data, any JSON."
+            "description": "Structured data, any JSON (`null` included)."
           },
           "filename": {
             "description": "A file name for the content.",
@@ -2768,7 +2768,7 @@
     },
     "summary": "The API a program inside an AgentSpaces machine uses to reach the platform.",
     "title": "AgentSpaces space-env socket API",
-    "version": "0.3.0"
+    "version": "0.4.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -4117,7 +4117,7 @@
     },
     "/v1/shares/requests": {
       "post": {
-        "description": "Asks the platform to sign one request on this space's shares. A share is a page\non the share host that shows an artifact, or a folder of them, to the members of\nthe organization after they sign in: a report, a prototype, a slide deck, a\ngallery. The answer is a `PresignedRequest` (`request_url` on the upload proxy, 5\nminutes); `POST` to it (no body) for the files service's answer.\n\n## The two steps\n\n1. `createShareRequest` → `{\"request_url\", \"method\": \"POST\", \"expires_at\"}`.\n2. `POST` the `request_url` (directly or through `uploadThroughProxy`). The\n   answer:\n   - `create`: `201` `{\"share\": SHARE}`;\n   - `list`: `200` `{\"shares\": [SHARE]}` (live ones);\n   - `title`: `200` `{\"share\": SHARE}`;\n   - `rm`: `200` `{\"deleted\": ID}`; the page stops working at once (the\n     artifacts stay).\n\n   SHARE is `{\"id\", \"url\", \"prefix\", \"title\", \"owner\", \"created_by\", \"public\",\n   \"expires_at\", \"inserted_at\"}`; `url` is the page to send people.\n\n## When to use it\n\n- Show your work: upload a built site as artifacts under `proto/` (with an\n  `index.html` at its root) and `create` a share of `proto/`.\n- Share one file as a page: `create` with `prefix` `runs/42/report.pdf`.\n- Make a slide deck, a Markdown document or a gallery: a `share.json` at the\n  folder's root (see the docs, \"Show your work\").\n- Rename a page (`title`) or take it down (`rm`).\n\n## Behaviour and limits\n\n- `create`: `prefix` is one artifact name, or a folder (a name followed by `/`);\n  optional `title` (plain text, one line, at most 200 characters; default: the\n  prefix) and `ttl_s` (default 7 days, more than 0, at most the plan's\n  retention). The share points at names, not content: what is uploaded under the\n  prefix later shows on the next refresh. The files keep their own expiry.\n- `list`: no other fields.\n- `rm`: `id` only. `title`: `id` and `title` (empty clears it, showing the prefix\n  again).\n- A share id is 22 characters of `A-Z a-z 0-9 _ -`.\n- The owner is the person this machine works for (`on_behalf_of`), set by the\n  platform. A machine that works for nobody can't create shares.\n- HTML runs in a sandboxed frame with an opaque origin: relative paths only,\n  no `localStorage` or cookies. Only a member can make a share public.\n\n## Errors\n\n- `400 invalid`: an unknown action, fields the action doesn't take, a bad prefix,\n  id or title, or a machine that works for nobody.\n- `403 forbidden`: the machine lacks the `shares` grant.\n- The POST answers `404 share_not_found` for an id the space doesn't have, and\n  `503 shares_unavailable` where shares are switched off.\n\nTo open a share beside your chat in the portal, send a `channel.screen.show_share`\nmessage (`space-env share show`). Related: `createArtifactUpload`,\n`createArtifactRequest`, `uploadThroughProxy`.\n",
+        "description": "Asks the platform to sign one request on this space's shares. A share is a page\non the share host that shows an artifact, or a folder of them, to the members of\nthe organization after they sign in: a report, a prototype, a slide deck, a\ngallery. The answer is a `PresignedRequest` (`request_url` on the upload proxy, 5\nminutes); `POST` to it (no body) for the files service's answer.\n\n## The two steps\n\n1. `createShareRequest` → `{\"request_url\", \"method\": \"POST\", \"expires_at\"}`.\n2. `POST` the `request_url` (directly or through `requestThroughProxy`). The\n   answer:\n   - `create`: `201` `{\"share\": SHARE}`;\n   - `list`: `200` `{\"shares\": [SHARE]}` (live ones);\n   - `title`: `200` `{\"share\": SHARE}`;\n   - `rm`: `200` `{\"deleted\": ID}`; the page stops working at once (the\n     artifacts stay).\n\n   SHARE is `{\"id\", \"url\", \"prefix\", \"title\", \"owner\", \"created_by\", \"public\",\n   \"expires_at\", \"inserted_at\"}`; `url` is the page to send people.\n\n## When to use it\n\n- Show your work: upload a built site as artifacts under `proto/` (with an\n  `index.html` at its root) and `create` a share of `proto/`.\n- Share one file as a page: `create` with `prefix` `runs/42/report.pdf`.\n- Make a slide deck, a Markdown document or a gallery: a `share.json` at the\n  folder's root (see the docs, \"Show your work\").\n- Rename a page (`title`) or take it down (`rm`).\n\n## Behaviour and limits\n\n- `create`: `prefix` is one artifact name, or a folder (a name followed by `/`);\n  optional `title` (plain text, one line, at most 200 characters; default: the\n  prefix) and `ttl_s` (default 7 days, more than 0, at most the plan's\n  retention). The share points at names, not content: what is uploaded under the\n  prefix later shows on the next refresh. The files keep their own expiry.\n- `list`: no other fields.\n- `rm`: `id` only. `title`: `id` and `title` (empty clears it, showing the prefix\n  again).\n- A share id is 22 characters of `A-Z a-z 0-9 _ -`.\n- The owner is the person this machine works for (`on_behalf_of`), set by the\n  platform. A machine that works for nobody can't create shares.\n- HTML runs in a sandboxed frame with an opaque origin: relative paths only,\n  no `localStorage` or cookies. Only a member can make a share public.\n\n## Errors\n\n- `400 invalid`: an unknown action, fields the action doesn't take, a bad prefix,\n  id or title, or a machine that works for nobody.\n- `403 forbidden`: the machine lacks the `shares` grant.\n- The POST answers `404 share_not_found` for an id the space doesn't have, and\n  `503 shares_unavailable` where shares are switched off.\n\nTo open a share beside your chat in the portal, send a `channel.screen.show_share`\nmessage (`space-env share show`). Related: `createArtifactUpload`,\n`createArtifactRequest`, `requestThroughProxy`.\n",
         "operationId": "createShareRequest",
         "requestBody": {
           "content": {
@@ -4540,7 +4540,7 @@
     },
     "/v1/artifacts/requests": {
       "post": {
-        "description": "Asks the platform to sign one request on this space's artifacts: `list` them,\n`get` one's content, or `rm` one. The answer is a `PresignedRequest`: a\n`request_url` on the upload proxy (`http://169.254.42.1/r/<token>`) that works for\n5 minutes. `POST` to it (no body) to get the files service's answer.\n\n## The two steps\n\n1. `createArtifactRequest` → `{\"request_url\", \"method\": \"POST\", \"expires_at\"}`.\n2. `POST` the `request_url` (directly, or through `uploadThroughProxy` as\n   `POST /v1/upload` with the URL in `X-Upload-Url`). The answer:\n   - `list`: `200` `{\"artifacts\": [{\"id\", \"name\", \"size\", \"content_type\",\n     \"expires_at\", \"updated_at\"}]}` (live ones only, no URLs);\n   - `get`: `200` with the content itself as the body, with its content type;\n   - `rm`: `200` `{\"deleted\": NAME}`; its URLs stop working at once.\n\n## When to use it\n\n- See what earlier runs left behind: `list` with `prefix` `runs/42/`.\n- Fetch an artifact onto this machine (one another agent of the space uploaded,\n  or your own from an earlier session): `get`.\n- Clean up: `rm` an artifact that should no longer be reachable.\n\n## Behaviour and limits\n\n- `list` takes an optional `prefix` (matched literally, at most 200 of\n  `A-Z a-z 0-9 . _ - /`) and no `name`.\n- `get` and `rm` need a `name` and take no `prefix`.\n- Each signed request is good for one exchange within 5 minutes; ask again for\n  the next.\n\n## Errors\n\n- `400 invalid`: an unknown action, or a missing or extra `name`/`prefix`.\n- `403 forbidden`: the machine lacks the `artifacts` grant.\n- The POST answers `404 not_found` for a `get` or `rm` of a name the space doesn't\n  have, and `401 invalid_lease` once the request has expired.\n\nRelated: `createArtifactUpload`, `uploadThroughProxy`, `createShareRequest`.\n",
+        "description": "Asks the platform to sign one request on this space's artifacts: `list` them,\n`get` one's content, or `rm` one. The answer is a `PresignedRequest`: a\n`request_url` on the upload proxy (`http://169.254.42.1/r/<token>`) that works for\n5 minutes. `POST` to it (no body) to get the files service's answer.\n\n## The two steps\n\n1. `createArtifactRequest` → `{\"request_url\", \"method\": \"POST\", \"expires_at\"}`.\n2. `POST` the `request_url` (directly, or through `requestThroughProxy` as\n   `POST /v1/upload` with the URL in `X-Upload-Url`). The answer:\n   - `list`: `200` `{\"artifacts\": [{\"id\", \"name\", \"size\", \"content_type\",\n     \"expires_at\", \"updated_at\"}]}` (live ones only, no URLs);\n   - `get`: `200` with the content itself as the body, with its content type;\n   - `rm`: `200` `{\"deleted\": NAME}`; its URLs stop working at once.\n\n## When to use it\n\n- See what earlier runs left behind: `list` with `prefix` `runs/42/`.\n- Fetch an artifact onto this machine (one another agent of the space uploaded,\n  or your own from an earlier session): `get`.\n- Clean up: `rm` an artifact that should no longer be reachable.\n\n## Behaviour and limits\n\n- `list` takes an optional `prefix` (matched literally, at most 200 of\n  `A-Z a-z 0-9 . _ - /`) and no `name`.\n- `get` and `rm` need a `name` and take no `prefix`.\n- Each signed request is good for one exchange within 5 minutes; ask again for\n  the next.\n\n## Errors\n\n- `400 invalid`: an unknown action, or a missing or extra `name`/`prefix`.\n- `403 forbidden`: the machine lacks the `artifacts` grant.\n- The POST answers `404 not_found` for a `get` or `rm` of a name the space doesn't\n  have, and `401 invalid_lease` once the request has expired.\n\nRelated: `createArtifactUpload`, `requestThroughProxy`, `createShareRequest`.\n",
         "operationId": "createArtifactRequest",
         "requestBody": {
           "content": {
@@ -6344,8 +6344,7 @@
                   ]
                 },
                 "schema": {
-                  "description": "The answer to a signed request, by what was signed.",
-                  "oneOf": [
+                  "anyOf": [
                     {
                       "description": "The artifacts (`list`): live ones only, without URLs.",
                       "properties": {
@@ -6391,9 +6390,12 @@
                         "deleted"
                       ],
                       "type": "object"
+                    },
+                    {
+                      "description": "An artifact's content (`get`) stored as JSON: any JSON, as it was uploaded."
                     }
                   ],
-                  "type": "object"
+                  "description": "The answer to a signed request, by what was signed: an envelope, or for a `get` of an\nartifact stored as JSON, that JSON itself."
                 }
               },
               "application/octet-stream": {
@@ -6404,7 +6406,7 @@
                 }
               }
             },
-            "description": "The files service's answer - JSON for list, rm and title, the content itself for an artifact `get`."
+            "description": "The files service's answer - JSON for list, rm and title, the content itself for an artifact `get` (JSON too, for an artifact stored as JSON)."
           },
           "201": {
             "content": {
