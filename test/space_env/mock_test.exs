@@ -168,6 +168,33 @@ defmodule SpaceEnv.MockTest do
     assert %{"tags" => ["good"]} = cp
     assert %{"deleted" => "before"} = Machines.delete_checkpoint!(c, "good")
 
+    # A created machine's checkpoints: listed with `machines=created`, deleted by name
+    # (a tag finds only this machine's own).
+    assert_conforms(
+      "checkpointMachine",
+      Machines.checkpoint_machine(c, "web-dev", %{checkpoint: "web-base", tags: ["base"]})
+    )
+
+    assert %{"checkpoints" => [%{"checkpoint" => "web-base", "vm" => "web-dev"}]} =
+             assert_conforms(
+               "listCheckpoints",
+               Machines.list_checkpoints(c, %{machines: "created", tag: "base"})
+             )
+
+    assert %{"checkpoints" => []} = Machines.list_checkpoints!(c)
+    assert {:error, %{code: "not_found"}} = Machines.delete_checkpoint(c, "base")
+    assert %{"deleted" => "web-base"} = Machines.delete_checkpoint!(c, "web-base")
+    assert %{"checkpoints" => []} = Machines.list_checkpoints!(c, %{machines: "created"})
+
+    assert %{"vm" => "issue-7", "hot" => false} =
+             assert_conforms(
+               "createFork",
+               Machines.create_fork(c, %{
+                 name: "issue-7",
+                 payload: %{role: "ROLE_USER", parts: [%{text: "go"}]}
+               })
+             )
+
     assert_conforms("setMeta", Meta.set_meta(c, %{set: %{"role" => "builder"}}))
     assert {:error, %{code: "invalid"}} = Meta.set_meta(c, %{set: %{"space/state" => "x"}})
 

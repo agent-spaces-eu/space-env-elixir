@@ -9,6 +9,11 @@ defmodule SpaceEnv.ReleaseTest do
 
   defp change(path, fun), do: update_in(@spec_map, path, fun)
 
+  # The next version from @spec_map's release to `changed`'s, with the breaks the real
+  # breaking-change check (scripts/ci/space-env-spec-check.sh, oasdiff) finds.
+  defp next(changed, previous \\ release(@spec_map)),
+    do: Release.next(previous, release(changed), Release.breaks(previous.spec, changed))
+
   test "the first release is 0.1.0" do
     assert {"0.1.0", _} = Release.next(nil, release(@spec_map))
   end
@@ -19,10 +24,11 @@ defmodule SpaceEnv.ReleaseTest do
 
   test "an operation gone is incompatible: a minor bump below 1.0, a major one above" do
     smaller = change(["paths"], &Map.delete(&1, "/v1/whoami"))
-    assert {"0.4.0", "Incompatible" <> _} = Release.next(release(@spec_map), release(smaller))
 
-    assert {"2.0.0", _} =
-             Release.next(%{release(@spec_map) | version: "1.4.2"}, release(smaller))
+    assert {"0.4.0", "Incompatible API change: GET /v1/whoami: API path removed" <> _} =
+             next(smaller)
+
+    assert {"2.0.0", _} = next(smaller, %{release(@spec_map) | version: "1.4.2"})
   end
 
   test "a new optional field is a compatible change, a new required one is not" do
@@ -39,41 +45,56 @@ defmodule SpaceEnv.ReleaseTest do
     optional = change(path ++ ["properties"], &Map.put(&1, "priority", %{"type" => "integer"}))
     required = update_in(optional, path ++ ["required"], &["priority" | &1])
 
-    assert {"0.3.2", "API change" <> _} = Release.next(release(@spec_map), release(optional))
-
-    assert {"1.5.0", _} =
-             Release.next(%{release(@spec_map) | version: "1.4.2"}, release(optional))
-
-    assert {"0.4.0", "Incompatible" <> _} = Release.next(release(@spec_map), release(required))
+    assert {"0.3.2", "API change" <> _} = next(optional)
+    assert {"1.5.0", _} = next(optional, %{release(@spec_map) | version: "1.4.2"})
+    assert {"0.4.0", "Incompatible" <> _} = next(required)
   end
 
   test "descriptions or the library's code: a patch" do
     reworded = change(["paths", "/v1/whoami", "get", "description"], &(&1 <> " More."))
 
-    assert {"0.3.2", "The API's descriptions" <> _} =
-             Release.next(release(@spec_map), release(reworded))
+    assert {"0.3.2", "The API's descriptions" <> _} = next(reworded)
 
     assert {"0.3.2", "The library" <> _} =
              Release.next(release(@spec_map), release(@spec_map, "b"))
   end
 
+  # The cases this library's own rule caught before the breaking-change check took over: the
+  # check must call them the same.
   describe "compatibility" do
     @json ["content", "application/json", "schema"]
 
-    defp incompatible?(changed),
-      do: match?({:breaking, _}, Release.bump(release(@spec_map), release(changed)))
+    defp incompatible?(changed), do: kind(changed) == :breaking
 
-    defp kind(changed) do
-      case Release.bump(release(@spec_map), release(changed)) do
+    defp kind(changed, from \\ @spec_map) do
+      case Release.bump(release(from), release(changed), Release.breaks(from, changed)) do
         {kind, _} -> kind
         nil -> nil
       end
     end
 
+    # createAgent's answer as the Agent plus its own fields, as the spec wrote it before
+    # space-env-api (#740): the spec has no allOf of its own now.
+    @created ["paths", "/v1/agents", "post", "responses", "200"] ++ @json
+
+    defp all_of do
+      change(@created, fn %{"properties" => props} = schema ->
+        own = %{"type" => "object", "properties" => Map.take(props, ["task", "task_error"])}
+
+        schema
+        |> Map.drop(["properties", "required", "type"])
+        |> Map.put("allOf", [%{"$ref" => "#/components/schemas/Agent"}, own])
+      end)
+    end
+
     test "a field gone from a response made of allOf is incompatible" do
-      path = ["paths", "/v1/topics", "post", "responses", "200"] ++ @json ++ ["allOf"]
-      smaller = change(path, fn [ref, own] -> [ref, %{own | "properties" => %{}}] end)
-      assert incompatible?(smaller)
+      path = @created ++ ["allOf"]
+
+      from =
+        update_in(all_of(), path, fn [ref, own] -> [ref, Map.put(own, "required", ["task"])] end)
+
+      smaller = update_in(from, path, fn [ref, own] -> [ref, %{own | "properties" => %{}}] end)
+      assert kind(smaller, from) == :breaking
     end
 
     test "a field gone from a nullable (oneOf) object in a response is incompatible" do
@@ -104,14 +125,14 @@ defmodule SpaceEnv.ReleaseTest do
     end
 
     test "a response enum gaining a value is incompatible" do
-      path = ["paths", "/v1/agents", "post", "responses", "200"] ++ @json ++ ["allOf"]
+      path = @created ++ ["allOf"]
 
       wider =
-        change(path, fn [ref, own] ->
+        update_in(all_of(), path, fn [ref, own] ->
           [ref, update_in(own, ["properties", "task", "enum"], &(&1 ++ ["queued"]))]
         end)
 
-      assert incompatible?(wider)
+      assert kind(wider, all_of()) == :breaking
     end
 
     test "a response field no longer required is incompatible, newly required is not" do
@@ -121,7 +142,7 @@ defmodule SpaceEnv.ReleaseTest do
       assert incompatible?(optional)
 
       assert kind(@spec_map) == nil
-      assert Release.bump(release(optional), release(@spec_map)) |> elem(0) == :additive
+      assert kind(@spec_map, optional) == :additive
     end
 
     test "a request body that becomes required is incompatible" do
@@ -146,6 +167,45 @@ defmodule SpaceEnv.ReleaseTest do
 
       response = ["components", "schemas", "Topic", "properties", "owner", "type"]
       assert incompatible?(change(response, fn _ -> ["null", "string"] end))
+    end
+  end
+
+  describe "breaks/3" do
+    @describetag :tmp_dir
+
+    defp stub(dir, body) do
+      path = Path.join(dir, "check")
+      File.write!(path, "#!/usr/bin/env bash\n" <> body)
+      File.chmod!(path, 0o755)
+      path
+    end
+
+    test "the check's lines, given both specs as JSON files", %{tmp_dir: dir} do
+      check =
+        stub(dir, """
+        [[ "$1" == breaks ]] || exit 9
+        grep -q '"x":1' "$2" && grep -q '"x":2' "$3" || exit 8
+        printf 'GET /v1/a: gone\\n\\nPOST /v1/b: changed\\n'
+        """)
+
+      assert Release.breaks(%{"x" => 1}, %{"x" => 2}, check: check) ==
+               ["GET /v1/a: gone", "POST /v1/b: changed"]
+    end
+
+    test "a check that fails stops the release", %{tmp_dir: dir} do
+      check = stub(dir, "echo broken; exit 3\n")
+
+      assert_raise Mix.Error, ~r/failed \(3\): broken/, fn ->
+        Release.breaks(%{"x" => 1}, %{"x" => 2}, check: check)
+      end
+    end
+
+    test "equal specs have none, without a check", %{tmp_dir: dir} do
+      assert Release.breaks(@spec_map, @spec_map, check: Path.join(dir, "none")) == []
+
+      assert_raise Mix.Error, ~r/No breaking-change check/, fn ->
+        Release.breaks(%{"x" => 1}, %{"x" => 2}, check: Path.join(dir, "none"))
+      end
     end
   end
 

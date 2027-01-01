@@ -20,9 +20,12 @@ defmodule Mix.Tasks.SpaceEnv.Release do
   mix's own output (compiling, fetching) goes to stdout as well, so stdout is no place to
   read a version from.
 
-  The bump (`SpaceEnv.Release.bump/2`): an incompatible API change is a major version
+  The bump (`SpaceEnv.Release.bump/3`): an incompatible API change is a major version
   (minor while below 1.0), any other change of the API's shape a minor one (patch below
-  1.0), and a change to the descriptions or the library's code a patch. The version is
+  1.0), and a change to the descriptions or the library's code a patch. Incompatible is
+  what the space-env API's breaking-change check says (`SpaceEnv.Release.breaks/2`: the
+  AgentSpaces repository's `scripts/ci/space-env-spec-check.sh`, and its pinned oasdiff),
+  from the previous release's spec to this one. The version is
   checked to be a plain `X.Y.Z` above the previous release's, and not on hex.pm yet (unless
   `--against`: no hex.pm at all), before it is given out.
   """
@@ -47,8 +50,11 @@ defmodule Mix.Tasks.SpaceEnv.Release do
 
     previous = latest(previous, opts[:mirror] && SpaceEnv.Release.read_dir(opts[:mirror]))
 
+    current = SpaceEnv.Release.read_dir(".")
+    breaks = if previous, do: SpaceEnv.Release.breaks(previous.spec, current.spec), else: []
+
     {version, reason} =
-      case SpaceEnv.Release.next(previous, SpaceEnv.Release.read_dir(".")) do
+      case SpaceEnv.Release.next(previous, current, breaks) do
         nil -> {"", "Nothing changed since #{previous.version}."}
         {version, reason} -> {check!(version, previous, !opts[:against]), reason}
       end

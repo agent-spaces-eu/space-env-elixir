@@ -6,7 +6,7 @@ defmodule SpaceEnv.Mock.Handlers do
       `releaseWakelock`.
     * Messages: `sendMessage` (a message to this machine itself lands in its inbox),
       `receiveMessage` (long polls and leases), `ackMessage`, `listWaitingMessages`,
-      `forkWithTask`, `createSchedule`, `listSchedules`, `cancelSchedule`.
+      `createFork`, `createSchedule`, `listSchedules`, `cancelSchedule`.
     * Topics: `createTopic`, `listTopics`, `deleteTopic`, `publish` (to this machine's own
       subscriptions), `subscribe`, `listSubscriptions`, `unsubscribe`.
     * Machines: machines this one created, its forks and checkpoints, and theirs.
@@ -21,7 +21,9 @@ defmodule SpaceEnv.Mock.Handlers do
     * WebPortal: invites, sign-up links and accounts.
     * Services: every operation (nothing runs; the state says what would).
 
-  Every other operation answers its example from the spec.
+  The operations in `example_only/0` answer their example from the spec, with no state.
+  Any other operation the mock doesn't handle answers `501 not_mocked`, never an example
+  unnoticed: `SpaceEnv.SpecTest` fails on an operation that is neither handled nor listed.
 
   Answers are built from the spec's examples with the state's values put in, so they keep
   the spec's shape.
@@ -81,9 +83,38 @@ defmodule SpaceEnv.Mock.Handlers do
 
   defp secret({name, value}), do: {to_string(name), %{value: value, guest_readable: true}}
 
+  # The operations that answer their spec example, with no state of their own.
+  @example_only ~w(
+    attachTools getTools getToolsPeer releaseTools setToolsKey moveAgent
+    createArtifactRequest createArtifactUpload createShareRequest
+    createBucketUploadUrl requestThroughProxy
+    createRepo createSpaceRepo deleteRepo listRepos renameRepo
+    getForgeConnection listForgeRepos getGitCredential getSubscriptionUsage
+    sendWebPortalMail
+    workflowAsk workflowCheck workflowDone workflowItemDelete workflowItemLink
+    workflowItemList workflowItemPut workflowMerge workflowRuns workflowShow workflowStart
+    workflowStatus
+  )
+
+  @doc """
+  The operations the mock answers with their example from the spec, keeping no state.
+  """
+  @spec example_only() :: [String.t()]
+  def example_only, do: @example_only
+
   @doc false
   # {:reply, status, body, state} | {:wait, ms, waiter, state}
-  def handle(op, req, state), do: do_handle(op, req, state)
+  def handle(op, req, state) do
+    case do_handle(op, req, state) do
+      :unhandled when op in @example_only -> {:reply, 200, tpl(op), state}
+      :unhandled -> error(501, "not_mocked", "the mock has no answer for #{op}", state)
+      reply -> reply
+    end
+  end
+
+  @doc false
+  # Whether the mock has a handler of its own for the operation and request.
+  def handles?(op, req, state), do: do_handle(op, req, state) != :unhandled
 
   # --- Identity -------------------------------------------------------------------------
 
@@ -202,7 +233,7 @@ defmodule SpaceEnv.Mock.Handlers do
     ok(%{"messages" => waiting}, s)
   end
 
-  defp do_handle("forkWithTask", %{body: body}, s) do
+  defp do_handle("createFork", %{body: body}, s) do
     name = body["name"]
 
     if Map.has_key?(s.forks, name) or Map.has_key?(s.machines, name) do
@@ -227,7 +258,7 @@ defmodule SpaceEnv.Mock.Handlers do
         })
 
       answer =
-        Map.merge(tpl("forkWithTask"), %{
+        Map.merge(tpl("createFork"), %{
           "vm" => name,
           "vm_id" => fork["vm_id"],
           "checkpoint" => "fork-#{name}",
@@ -472,26 +503,6 @@ defmodule SpaceEnv.Mock.Handlers do
     end)
   end
 
-  defp do_handle("listMachineCheckpoints", %{query: q}, s) do
-    cps =
-      Enum.filter(s.machine_checkpoints, &(is_nil(q["tag"]) or q["tag"] in &1["tags"]))
-
-    ok(%{"checkpoints" => cps}, s)
-  end
-
-  defp do_handle("deleteMachineCheckpoint", %{path: %{"checkpoint" => name}}, s) do
-    case find_checkpoint(s.machine_checkpoints, name) do
-      {:ok, cp} ->
-        ok(
-          %{"deleted" => cp["checkpoint"]},
-          %{s | machine_checkpoints: List.delete(s.machine_checkpoints, cp)}
-        )
-
-      {:error, why} ->
-        not_found(why, s)
-    end
-  end
-
   defp do_handle("resizeSelf", %{body: body}, s) do
     from = %{"vcpus" => 2, "mem_mib" => 2048, "disk_gib" => 10}
 
@@ -514,7 +525,12 @@ defmodule SpaceEnv.Mock.Handlers do
       else: not_found("no fork #{name}", s)
   end
 
-  defp do_handle("listCheckpoints", _req, s), do: ok(%{"checkpoints" => s.checkpoints}, s)
+  # `machines=created`: the checkpoints of the machines this one created, else its own.
+  defp do_handle("listCheckpoints", req, s) do
+    q = Map.get(req, :query, %{})
+    cps = if q["machines"] == "created", do: s.machine_checkpoints, else: s.checkpoints
+    ok(%{"checkpoints" => Enum.filter(cps, &(is_nil(q["tag"]) or q["tag"] in &1["tags"]))}, s)
+  end
 
   defp do_handle("createCheckpoint", %{body: body}, s) do
     tags = body["tags"] || []
@@ -538,12 +554,20 @@ defmodule SpaceEnv.Mock.Handlers do
     end
   end
 
+  # One of this machine's own (by name or tag), else one of a machine it created (by name).
   defp do_handle("deleteCheckpoint", %{path: %{"checkpoint" => name}}, s) do
-    case find_checkpoint(s.checkpoints, name) do
-      {:ok, cp} ->
+    case {find_checkpoint(s.checkpoints, name),
+          Enum.find(s.machine_checkpoints, &(&1["checkpoint"] == name))} do
+      {{:ok, cp}, _} ->
         ok(%{"deleted" => cp["checkpoint"]}, %{s | checkpoints: List.delete(s.checkpoints, cp)})
 
-      {:error, why} ->
+      {{:error, "no checkpoint " <> _}, %{} = cp} ->
+        ok(
+          %{"deleted" => cp["checkpoint"]},
+          %{s | machine_checkpoints: List.delete(s.machine_checkpoints, cp)}
+        )
+
+      {{:error, why}, _} ->
         not_found(why, s)
     end
   end
@@ -1112,9 +1136,9 @@ defmodule SpaceEnv.Mock.Handlers do
 
   defp do_handle("getServiceLogs", req, s), do: with_service(req, s, fn _ -> ok("", s) end)
 
-  # --- everything else: the spec's example ----------------------------------------------
+  # --- everything else: `example_only/0`, or not mocked ----------------------------------
 
-  defp do_handle(op, _req, s), do: {:reply, 200, tpl(op), s}
+  defp do_handle(_op, _req, _s), do: :unhandled
 
   # --- waiting --------------------------------------------------------------------------
 

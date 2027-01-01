@@ -7,8 +7,9 @@ defmodule SpaceEnv.Mock do
   state (`SpaceEnv.Mock.Handlers` lists them): messages (with leases and long polls),
   schedules, topics and subscriptions, wakelocks, metadata, machines, forks and checkpoints,
   agents, buckets and their files, credentials and credential requests, services, and the web
-  portal's invites and accounts. The rest answer the spec's example. Requests that break the
-  spec are refused with `400 invalid`, as the platform refuses them.
+  portal's invites and accounts. The rest, `SpaceEnv.Mock.Handlers.example_only/0`, answer
+  the spec's example. Requests that break the spec are refused with `400 invalid`, as the
+  platform refuses them.
 
       {:ok, mock} = SpaceEnv.Mock.start_link(vm: "issue-42")
       client = SpaceEnv.new(mock: mock)
@@ -51,7 +52,7 @@ defmodule SpaceEnv.Mock do
   @spec deliver(GenServer.server(), map()) :: map()
   def deliver(mock, message), do: GenServer.call(mock, {:deliver, stringify(message)})
 
-  @doc "The messages this machine sent (`sendMessage`, `forkWithTask`), oldest first."
+  @doc "The messages this machine sent (`sendMessage`, `createFork`), oldest first."
   @spec sent(GenServer.server()) :: [map()]
   def sent(mock), do: GenServer.call(mock, :sent)
 

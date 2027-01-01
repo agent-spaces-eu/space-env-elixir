@@ -3,15 +3,21 @@ defmodule SpaceEnv.Release do
   Picks the version of the next release from what changed since the last one: the API's
   shape (from the spec), its descriptions, and the library's own files.
 
-  The shape is the spec reduced to facts: the operations, their parameters, and the
-  properties of their request and response bodies, each with its type and whether it is
-  required. A release that loses a fact a client relies on is incompatible.
+  Whether a change is incompatible is the space-env API's breaking-change check's to say
+  (`scripts/ci/space-env-spec-check.sh breaks` in the AgentSpaces repository, the rule of
+  CI's `space-env:spec-breaking`), run on the previous release's spec and this one
+  (`breaks/2`). Whether a compatible one changed the API's shape at all comes from the
+  spec reduced to facts: the operations, their parameters, and the properties of their
+  request and response bodies, each with its type and whether it is required.
   """
 
   @typedoc "A release: its version, spec and a digest of the package's other files."
   @type release :: %{version: String.t() | nil, spec: map(), files: String.t()}
 
   @first "0.1.0"
+
+  # sdk/elixir/dev/space_env/ in the AgentSpaces repository.
+  @check Path.expand("../../../../scripts/ci/space-env-spec-check.sh", __DIR__)
 
   # VERSION is a release's outcome, not a cause: every other file the package ships counts.
   @outcome ["VERSION"]
@@ -51,29 +57,32 @@ defmodule SpaceEnv.Release do
 
   @doc """
   The next version and why, or nil when nothing changed. `previous` nil: the first release.
+  `breaks` are the breaking changes from `previous`'s spec to `current`'s (`breaks/2`).
   """
-  @spec next(release() | nil, release()) :: {String.t(), String.t()} | nil
-  def next(nil, _current), do: {@first, "First release."}
+  @spec next(release() | nil, release(), [String.t()]) :: {String.t(), String.t()} | nil
+  def next(previous, current, breaks \\ [])
+  def next(nil, _current, _breaks), do: {@first, "First release."}
 
-  def next(previous, current) do
-    case bump(previous, current) do
+  def next(previous, current, breaks) do
+    case bump(previous, current, breaks) do
       nil -> nil
       {level, reason} -> {increment(previous.version, level), reason}
     end
   end
 
   @doc """
-  The kind of change from `previous` to `current`: `{:breaking | :additive | :patch,
-  reason}`, or nil.
+  The kind of change from `previous` to `current`, given the breaking changes between
+  their specs: `{:breaking | :additive | :patch, reason}`, or nil.
   """
-  @spec bump(release(), release()) :: {:breaking | :additive | :patch, String.t()} | nil
-  def bump(previous, current) do
+  @spec bump(release(), release(), [String.t()]) ::
+          {:breaking | :additive | :patch, String.t()} | nil
+  def bump(previous, current, breaks) do
     old = facts(previous.spec)
     new = facts(current.spec)
 
     cond do
-      (lost = breaking(old, new)) != [] ->
-        {:breaking, "Incompatible API change: " <> Enum.join(Enum.take(lost, 10), "; ")}
+      breaks != [] ->
+        {:breaking, "Incompatible API change: " <> Enum.join(Enum.take(breaks, 10), "; ")}
 
       old != new ->
         {:additive, "API change: #{map_size(Map.drop(new, Map.keys(old)))} new facts."}
@@ -100,62 +109,6 @@ defmodule SpaceEnv.Release do
       {:patch, _} -> "#{major}.#{minor}.#{patch + 1}"
     end
   end
-
-  # What a client relies on. Whatever it sends (request bodies and parameters) may only
-  # get more lenient: nothing gone, no type or enum value less, nothing optional now
-  # required, nothing new and required. Whatever it gets (responses) may only get
-  # stricter: nothing gone, no type or enum value more, nothing always there now optional.
-  defp breaking(old, new) do
-    Enum.flat_map(old, fn {key, was} ->
-      case Map.fetch(new, key) do
-        :error -> ["#{describe(key)} is gone"]
-        {:ok, ^was} -> []
-        {:ok, now} -> Enum.map(changes(elem(key, 0), was, now), &"#{describe(key)} #{&1}")
-      end
-    end) ++
-      for {key, fact} <- new,
-          not Map.has_key?(old, key),
-          fact.required,
-          elem(key, 0) in [:request, :param],
-          parent_known?(key, old),
-          do: "#{describe(key)} is new and required"
-  end
-
-  defp changes(kind, was, now) when kind in [:request, :param] do
-    [
-      not within?(was.type, now.type) && "changed type",
-      not within?(was.enum, now.enum) && "lost values",
-      (now.required and not was.required) && "became required"
-    ]
-    |> Enum.filter(& &1)
-  end
-
-  defp changes(_response, was, now) do
-    [
-      not within?(now.type, was.type) && "changed type",
-      not within?(now.enum, was.enum) && "has new values",
-      (was.required and not now.required) && "became optional"
-    ]
-    |> Enum.filter(& &1)
-  end
-
-  # Whether every value `narrow` allows, `wide` allows too; nil and [] allow anything.
-  defp within?(_narrow, wide) when wide in [nil, []], do: true
-  defp within?(narrow, _wide) when narrow in [nil, []], do: false
-  defp within?(narrow, wide), do: narrow -- wide == []
-
-  # A new required field inside a new optional object is not a break; one in an object
-  # that was there is.
-  defp parent_known?({:request, op, []}, old), do: Map.has_key?(old, {:op, op, []})
-
-  defp parent_known?({:request, op, path}, old),
-    do: Map.has_key?(old, {:request, op, Enum.drop(path, -1)})
-
-  defp parent_known?({:param, op, _}, old), do: Map.has_key?(old, {:op, op, []})
-
-  defp describe({:op, op, _}), do: "operation #{op}"
-  defp describe({:request, op, []}), do: "#{op} request body"
-  defp describe({kind, op, path}), do: "#{op} #{kind} #{Enum.join(List.wrap(path), ".")}"
 
   @doc false
   # The spec as facts: %{{kind, operation, path} => %{type, enum, required}}. A request's
@@ -303,6 +256,38 @@ defmodule SpaceEnv.Release do
     do: resolve(spec, get_in(spec, String.split(ref, "/")))
 
   defp resolve(_spec, schema), do: schema
+
+  @doc """
+  The breaking changes from spec `old` to spec `new`, one line each, as the space-env API's
+  breaking-change check reports them: `scripts/ci/space-env-spec-check.sh breaks` of the
+  AgentSpaces repository this library lives in, or the script `SPACE_ENV_SPEC_CHECK` (or
+  the option `check:`) names. Equal specs have none, without running it.
+  """
+  @spec breaks(map(), map(), keyword()) :: [String.t()]
+  def breaks(old, new, opts \\ [])
+  def breaks(same, same, _opts), do: []
+
+  def breaks(old, new, opts) do
+    check = opts[:check] || System.get_env("SPACE_ENV_SPEC_CHECK") || @check
+
+    unless File.regular?(check),
+      do: Mix.raise("No breaking-change check at #{check}: set SPACE_ENV_SPEC_CHECK.")
+
+    dir = Path.join(System.tmp_dir!(), "space_env-breaks-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+
+    try do
+      File.write!(Path.join(dir, "old.json"), Jason.encode!(old))
+      File.write!(Path.join(dir, "new.json"), Jason.encode!(new))
+
+      case System.cmd(check, ["breaks", Path.join(dir, "old.json"), Path.join(dir, "new.json")]) do
+        {out, 0} -> String.split(out, "\n", trim: true)
+        {out, status} -> Mix.raise("The breaking-change check failed (#{status}): #{out}")
+      end
+    after
+      File.rm_rf!(dir)
+    end
+  end
 
   @doc """
   The latest stable release of `package` on hex.pm, unpacked to a temporary directory and

@@ -2,6 +2,7 @@ defmodule SpaceEnv.SpecTest do
   use ExUnit.Case, async: true
 
   alias SpaceEnv.{Schema, Spec}
+  alias SpaceEnv.Mock.Handlers
 
   test "every example in the spec is valid against its schema" do
     for op <- Spec.operations() do
@@ -35,5 +36,54 @@ defmodule SpaceEnv.SpecTest do
              _ ->
                false
            end)
+  end
+
+  test "the mock handles every operation or lists it as answering its example" do
+    state = Handlers.initial_state([])
+    listed = MapSet.new(Handlers.example_only())
+    ids = MapSet.new(Spec.operations(), & &1.id)
+
+    assert MapSet.difference(listed, ids) |> Enum.to_list() == [], "listed, not in the spec"
+
+    for op <- Spec.operations() do
+      handled = Handlers.handles?(op.id, request(op), state)
+
+      cond do
+        handled and op.id in listed ->
+          flunk("#{op.id} is handled; take it off Handlers.example_only/0")
+
+        not handled and op.id not in listed ->
+          flunk("#{op.id} is neither handled by the mock nor in Handlers.example_only/0")
+
+        true ->
+          :ok
+      end
+    end
+  end
+
+  test "an operation the mock doesn't handle answers not_mocked, not an example" do
+    state = Handlers.initial_state([])
+    req = %{op: "nope", path: %{}, query: %{}, headers: %{}, body: %{}}
+
+    assert {:reply, 501, %{"error" => %{"code" => "not_mocked"}}, ^state} =
+             Handlers.handle("nope", req, state)
+
+    op = Spec.operation("getTools")
+    assert {:reply, 200, example, _} = Handlers.handle(op.id, request(op), state)
+    assert example == op.response_example
+  end
+
+  # The request the mock's plug would build from the operation's examples.
+  defp request(op) do
+    spec = get_in(Spec.spec(), ["paths", op.path, to_string(op.method)])
+    body = get_in(spec, ["requestBody", "content", "application/json", "example"]) || %{}
+
+    %{
+      op: op.id,
+      path: Map.new(op.path_params, &{to_string(&1), "nothing-here"}),
+      query: %{},
+      headers: %{},
+      body: if(op.body == :json, do: body, else: "")
+    }
   end
 end

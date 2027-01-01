@@ -137,7 +137,10 @@ SPACE_ENV_SOCKET=/tmp/space-env.sock mix run my_agent.exs
 The library follows the API. Each release is made by CI from the AgentSpaces repository
 when the spec or the library changed since the last one: an incompatible API change is a
 major version (minor while below 1.0), any other change to the API a minor one (patch
-below 1.0), and a change to the descriptions or the library a patch.
+below 1.0), and a change to the descriptions or the library a patch. Incompatible is what
+the API's own breaking-change check finds between the two releases' specs (`oasdiff`, in
+the AgentSpaces repository's CI): below 1.0 the API may still change incompatibly, and its
+version then goes up a minor too; from 1.0 it only grows.
 `SpaceEnv.Spec.api_version/0` gives the API version the release was built from.
 
 ## Development
@@ -151,7 +154,9 @@ mix space_env.spec   # copy it into priv/openapi.json
 mix test             # every operation against the mock, answers checked against the spec
 ```
 
-`mix space_env.release` prints the version the next release would get, and why.
+`mix space_env.release` prints the version the next release would get, and why. It runs
+the breaking-change check, `scripts/ci/space-env-spec-check.sh` of the AgentSpaces
+repository (or the script `SPACE_ENV_SPEC_CHECK` names), when the spec changed.
 
 ### Releases
 
